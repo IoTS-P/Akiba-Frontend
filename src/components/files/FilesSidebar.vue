@@ -85,31 +85,31 @@
       <template v-else-if="menu.kind === 'blank'">
         <div class="ctx-item" @click="pickFiles">Import files…</div>
       </template>
-      <template v-else-if="menu.kind === 'toProject'">
-        <div class="ctx-label">Add to project</div>
-        <div v-if="!projects.length" class="ctx-empty">No projects yet.</div>
-        <div
-          v-for="p in projects"
-          :key="p.name"
-          class="ctx-item"
-          @click="chooseProject(p.name)"
-        >{{ p.name }}</div>
-      </template>
-      <template v-else-if="menu.kind === 'toFolder'">
-        <div class="ctx-label">{{ menu.project }}</div>
-        <div class="ctx-item" @click="attachTo(menu.project, '')">Project root</div>
-        <div
-          v-for="f in folders"
-          :key="f.path"
-          class="ctx-item folder-item"
-          @click="attachTo(menu.project, f.path)"
-        >{{ f.path }}</div>
-      </template>
-      <template v-else>
-        <div class="ctx-item" @click="openProjectPicker">Add to project…</div>
+      <template v-else-if="menu.kind === 'file'">
+        <div class="ctx-item has-sub" @mouseenter="loadProjects">Add to project ▸</div>
         <div class="ctx-sep"></div>
         <div class="ctx-item danger" @click="remove">Delete file</div>
       </template>
+      <template v-else>
+        <div class="ctx-item danger" @click="remove">Delete file</div>
+      </template>
+    </div>
+
+    <!-- The projects, one level to the right of the item that asked for them. -->
+    <div
+      v-if="menu.show && menu.kind === 'file' && submenu.open"
+      class="ctx ctx-sub"
+      :style="{ left: (menu.x + 168) + 'px', top: menu.y + 'px' }"
+    >
+      <div v-if="submenu.loading" class="ctx-empty">Loading…</div>
+      <div v-else-if="!projects.length" class="ctx-empty">No projects yet.</div>
+      <div
+        v-for="p in projects"
+        :key="p.name"
+        class="ctx-item"
+        :title="`Add ${menu.file?.name ?? ''} to ${p.name}`"
+        @click="attachToRoot(p.name)"
+      >{{ p.name }}</div>
     </div>
 
     <div v-if="flash" class="hint ok">{{ flash }}</div>
@@ -146,14 +146,13 @@ const editing = reactive({ key: '' })
 const draft = ref('')
 
 const projects = ref<{ name: string }[]>([])
-const folders = ref<{ path: string }[]>([])
+const submenu = reactive({ open: false, loading: false })
 
 const menu = reactive({
   show: false,
   x: 0,
   y: 0,
-  kind: 'file' as 'file' | 'value' | 'blank' | 'toProject' | 'toFolder',
-  project: '',
+  kind: 'file' as 'file' | 'value' | 'blank',
   file: null as FileEntry | null,
   value: '' as string,
 })
@@ -202,41 +201,34 @@ function shortValue(value: unknown): string {
  * that holds the target — so the same move is offered as two clicks: pick a project, then
  * the folder inside it.
  */
-async function openProjectPicker() {
+/** Read the project list when the pointer reaches the item, not before. */
+async function loadProjects() {
+  if (submenu.open || submenu.loading) return
+  submenu.loading = true
+  submenu.open = true
   try {
     const { data } = await projectApi.list()
     projects.value = (data.projects ?? []).map(p => ({ name: p.name }))
-    menu.kind = 'toProject'
   } catch {
-    menu.show = false
     error.value = 'Could not read the project list.'
+    submenu.open = false
+  } finally {
+    submenu.loading = false
   }
 }
 
-async function chooseProject(name: string) {
-  menu.project = name
-  menu.kind = 'toFolder'
-  folders.value = []
-  try {
-    const { data } = await projectApi.tree(name)
-    folders.value = (data.entries ?? [])
-      .filter(e => e.folder)
-      .map(e => ({ path: e.path }))
-  } catch {
-    // A project held by an import cannot be read; its root is still a valid target.
-  }
-}
-
-async function attachTo(project: string, folder: string) {
-  const id = selectedId.value
+/** A file already has an id, so this attaches it to the project rather than importing it. */
+async function attachToRoot(project: string) {
+  const file = menu.file
+  submenu.open = false
   menu.show = false
-  if (id == null) return
+  if (!file) return
+  const id = file.id
+  const name = file.name
   try {
-    await projectApi.importBinary(project, { binaryId: String(id), folder })
-    flash.value = folder
-      ? `Added to ${project}/${folder}`
-      : `Added to ${project}`
-    window.setTimeout(() => (flash.value = ''), 2500)
+    await projectApi.importBinary(project, { binaryId: String(id), folder: '' })
+    flash.value = `${name} added to ${project}`
+    window.setTimeout(() => (flash.value = ''), 3000)
   } catch (e: any) {
     error.value = e?.response?.data?.error || 'Could not add the file to that project.'
   }
@@ -617,6 +609,21 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   font-size: 12px;
   color: var(--vscode-editor-foreground);
+}
+
+.ctx-item.has-sub::after {
+  content: '';
+  display: inline-block;
+  width: 0;
+}
+
+.ctx-sub {
+  /* One level to the right of the parent menu, over whatever is behind it. */
+  position: fixed;
+  z-index: 60;
+  min-width: 150px;
+  max-height: 60vh;
+  overflow-y: auto;
 }
 
 .ctx-label {

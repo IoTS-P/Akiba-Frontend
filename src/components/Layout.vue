@@ -116,6 +116,7 @@
           @drop.prevent="onTabDrop($event, t)"
         >
           <span class="tab-label">{{ t.title }}</span>
+          <span class="tab-close" title="Close" @click.stop="closePageTab(t)">×</span>
         </button>
         <button
           v-for="t in fileTabs"
@@ -271,6 +272,21 @@ function rememberActivity(path: string) {
   const base = basePathOf(path)
   if (pageTabs.value.some(t => t.key === base)) return
   pageTabs.value.push({ key: base, title: titleOf(base) })
+}
+
+/**
+ * Closing the page you are on has to land somewhere: the next tab if there is one, and
+ * the agent otherwise — a closed tab that leaves a blank editor would be a trap.
+ */
+function closePageTab(t: { key: string }) {
+  const index = pageTabs.value.findIndex(x => x.key === t.key)
+  if (index < 0) return
+  const wasActive = activePageKey.value === t.key
+  pageTabs.value.splice(index, 1)
+  if (!wasActive) return
+  const next = pageTabs.value[Math.min(index, pageTabs.value.length - 1)]
+  activeKey.value = 'view'
+  go(next ? next.key : '/')
 }
 
 /** A page tab is a route: clicking it goes there, and the sidebar follows. */
