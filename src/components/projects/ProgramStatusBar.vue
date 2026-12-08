@@ -128,12 +128,33 @@ async function syncCompiler() {
  * the user nothing. The program's own language is always kept, whatever it is.
  */
 async function loadLanguages() {
-  const { data } = await languageApi.list()
-  const all: Language[] = data.languages.map((l) => ({ id: l.id, compilerSpecs: l.compilerSpecs }))
+  const response = await languageApi.list()
+  const body: unknown = response?.data
+  const list = Array.isArray((body as any)?.languages)
+    ? ((body as any).languages as any[])
+    : Array.isArray(body)
+      ? (body as any[])
+      : []
+  if (!list.length) {
+    failed.value = true
+    note.value = `The language list came back empty — the server sent ${describe(body)}`
+    return
+  }
+  const all: Language[] = list.map((l: any) => ({ id: String(l.id), compilerSpecs: l.compilerSpecs ?? [] }))
   const processor = processorOf(languageId.value)
   const matching = processor ? all.filter((l) => l.id.startsWith(`${processor}:`)) : all
   const own = all.find((l) => l.id === languageId.value)
   languages.value = own && !matching.some((l) => l.id === own.id) ? [own, ...matching] : matching
+}
+
+/** What actually arrived, short enough for the bar: one unexpected reply should say so. */
+function describe(body: unknown): string {
+  try {
+    const text = JSON.stringify(body) ?? String(body)
+    return text.length > 160 ? `${text.slice(0, 160)}…` : text
+  } catch {
+    return typeof body
+  }
 }
 
 async function reimport() {
