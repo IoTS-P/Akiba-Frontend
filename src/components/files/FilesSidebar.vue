@@ -85,11 +85,34 @@
       <template v-else-if="menu.kind === 'blank'">
         <div class="ctx-item" @click="pickFiles">Import files…</div>
       </template>
+      <template v-else-if="menu.kind === 'toProject'">
+        <div class="ctx-label">Add to project</div>
+        <div v-if="!projects.length" class="ctx-empty">No projects yet.</div>
+        <div
+          v-for="p in projects"
+          :key="p.name"
+          class="ctx-item"
+          @click="chooseProject(p.name)"
+        >{{ p.name }}</div>
+      </template>
+      <template v-else-if="menu.kind === 'toFolder'">
+        <div class="ctx-label">{{ menu.project }}</div>
+        <div class="ctx-item" @click="attachTo(menu.project, '')">Project root</div>
+        <div
+          v-for="f in folders"
+          :key="f.path"
+          class="ctx-item folder-item"
+          @click="attachTo(menu.project, f.path)"
+        >{{ f.path }}</div>
+      </template>
       <template v-else>
+        <div class="ctx-item" @click="openProjectPicker">Add to project…</div>
+        <div class="ctx-sep"></div>
         <div class="ctx-item danger" @click="remove">Delete file</div>
       </template>
     </div>
 
+    <div v-if="flash" class="hint ok">{{ flash }}</div>
     <div v-if="error" class="hint error">{{ error }}</div>
     <div v-if="saveError" class="hint error">{{ saveError }}</div>
   </div>
@@ -97,7 +120,7 @@
 
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
-import { fileApi, type FileEntry, type RecordRow, type RecordTable } from '@/services/api'
+import { fileApi, projectApi, type FileEntry, type RecordRow, type RecordTable } from '@/services/api'
 
 defineEmits<{ open: [id: number, name: string] }>()
 
@@ -110,6 +133,8 @@ const query = ref('')
 const loading = ref(false)
 const hasMore = ref(false)
 const error = ref('')
+/** A short confirmation after a file is placed; the tree is in another activity. */
+const flash = ref('')
 const saveError = ref('')
 
 const selectedId = ref<number | null>(null)
@@ -120,11 +145,15 @@ const canEdit = ref(true)
 const editing = reactive({ key: '' })
 const draft = ref('')
 
+const projects = ref<{ name: string }[]>([])
+const folders = ref<{ path: string }[]>([])
+
 const menu = reactive({
   show: false,
   x: 0,
   y: 0,
-  kind: 'file' as 'file' | 'value' | 'blank',
+  kind: 'file' as 'file' | 'value' | 'blank' | 'toProject' | 'toFolder',
+  project: '',
   file: null as FileEntry | null,
   value: '' as string,
 })
@@ -164,6 +193,53 @@ function fullValue(value: unknown): string {
 function shortValue(value: unknown): string {
   const text = fullValue(value).replace(/\s+/g, ' ')
   return text.length > SHORT_LIMIT ? `${text.slice(0, SHORT_LIMIT)}…` : (text || '—')
+}
+
+/**
+ * Attaching a file to a project, without dragging.
+ *
+ * A drag cannot cross activities — the sidebar that holds the file is replaced by the one
+ * that holds the target — so the same move is offered as two clicks: pick a project, then
+ * the folder inside it.
+ */
+async function openProjectPicker() {
+  try {
+    const { data } = await projectApi.list()
+    projects.value = (data.projects ?? []).map(p => ({ name: p.name }))
+    menu.kind = 'toProject'
+  } catch {
+    menu.show = false
+    error.value = 'Could not read the project list.'
+  }
+}
+
+async function chooseProject(name: string) {
+  menu.project = name
+  menu.kind = 'toFolder'
+  folders.value = []
+  try {
+    const { data } = await projectApi.tree(name)
+    folders.value = (data.entries ?? [])
+      .filter(e => e.folder)
+      .map(e => ({ path: e.path }))
+  } catch {
+    // A project held by an import cannot be read; its root is still a valid target.
+  }
+}
+
+async function attachTo(project: string, folder: string) {
+  const id = selectedId.value
+  menu.show = false
+  if (id == null) return
+  try {
+    await projectApi.importBinary(project, { binaryId: String(id), folder })
+    flash.value = folder
+      ? `Added to ${project}/${folder}`
+      : `Added to ${project}`
+    window.setTimeout(() => (flash.value = ''), 2500)
+  } catch (e: any) {
+    error.value = e?.response?.data?.error || 'Could not add the file to that project.'
+  }
 }
 
 /** A file is imported into a project by dragging its row there. */
@@ -541,6 +617,29 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   font-size: 12px;
   color: var(--vscode-editor-foreground);
+}
+
+.ctx-label {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: var(--akiba-chat-text-muted);
+  border-bottom: 1px solid var(--akiba-chat-border);
+  margin-bottom: 2px;
+}
+
+.ctx-empty {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--akiba-chat-text-muted);
+}
+
+.folder-item {
+  font-family: var(--akiba-mono, monospace);
+  font-size: 11px;
+}
+
+.hint.ok {
+  color: var(--vscode-testing-iconPassed, #8bd18b);
 }
 
 .ctx-item {
