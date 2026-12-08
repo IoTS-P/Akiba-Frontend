@@ -118,6 +118,14 @@ export type AgentRuntimeState =
  */
 export type AgentSessionStatus = AgentRuntimeState | 'completed' | 'cancelled' | 'failed' | 'active' | string
 
+/** A program a session has worked on, resolved against the project index. */
+export interface SessionProgramRef {
+  id: string
+  name: string | null
+  path: string | null
+  exists: boolean
+}
+
 export interface AgentSession {
   sessionId: string
   sessionName: string | null
@@ -130,6 +138,10 @@ export interface AgentSession {
   projectName?: string | null
   /** Program inside `projectName` the conversation is working on. */
   currentProgram?: string | null
+  /** Identity of `currentProgram`; survives rename and move, not deletion. */
+  currentProgramId?: string | null
+  /** Every program this conversation has worked on, oldest first. */
+  programIds?: string[]
   moduleName?: string | null
   /** Workflow run that spawned this session (null for interactive sessions). */
   workflowId?: string | null

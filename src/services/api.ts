@@ -9,6 +9,7 @@ import type {
   ScriptExecution,
   ScriptRunResponse,
   AgentSession,
+  SessionProgramRef,
   AgentMessage,
   ChatTurnResponse,
   ConversationSummary,
@@ -223,6 +224,17 @@ export const agentApi = {
   /** Rename a conversation or point it at another program. */
   updateSession: (sessionId: string, patch: { sessionName?: string; programName?: string }) =>
     api.patch<import('@/types').AgentSession>(`/agent/sessions/${sessionId}`, patch),
+  /**
+   * The programs this conversation has worked on, resolved against the project index.
+   * `exists: false` means the program was deleted and the session has to be pointed at
+   * another one before its next turn.
+   */
+  sessionPrograms: (sessionId: string) =>
+    api.get<{
+      currentProgram: string | null
+      bound: SessionProgramRef | null
+      used: SessionProgramRef[]
+    }>(`/agent/sessions/${sessionId}/programs`),
   cancelChat: (sessionId: string) =>
     api.post<{ status: string; sessionId: string }>(`/agent/sessions/${sessionId}/cancel-chat`),
   retryNow: (sessionId: string) =>

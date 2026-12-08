@@ -59,8 +59,14 @@
             >
               <span
                 class="program-picker-label"
-                :class="{ 'program-picker-missing': !activeSessionMeta.currentProgram }"
-              >Program</span>
+                :class="{
+                  'program-picker-missing': !activeSessionMeta.currentProgram,
+                  'program-picker-gone': boundProgramMissing,
+                }"
+                :title="boundProgramMissing
+                  ? 'The program this conversation was using has been deleted. Pick another one before sending a message.'
+                  : 'Program inside the project this conversation works on'"
+              >Program<span v-if="boundProgramMissing" class="program-picker-alert">!</span></span>
               <select
                 class="program-picker-select"
                 :value="activeSessionMeta.currentProgram ?? ''"
@@ -68,6 +74,12 @@
                 @change="onProgramChange"
               >
                 <option value="" disabled>— select a program —</option>
+                <optgroup
+                  v-if="usedPrograms.length"
+                  label="Used in this conversation"
+                >
+                  <option v-for="p in usedPrograms" :key="`used-${p.id}`" :value="p.name">{{ p.name }}</option>
+                </optgroup>
                 <option v-for="p in projectPrograms" :key="p" :value="p">{{ p }}</option>
               </select>
             </div>
@@ -559,7 +571,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { agentApi, llmConfigApi, projectApi } from '@/services/api'
-import type { AgentSession, AgentMessage, SubAgentSummary } from '@/types'
+import type { AgentSession, AgentMessage, SubAgentSummary, SessionProgramRef } from '@/types'
 import type { StoredKeyEntry } from '@/services/api'
 import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
 import ConversationPanel from '@/components/agent/ConversationPanel.vue'
@@ -1578,6 +1590,35 @@ async function saveSessionName() {
   }
 }
 
+/**
+ * The programs this conversation has worked on, resolved by the server.
+ *
+ * The picker lists what the project holds; this says which of them this conversation
+ * has actually used, and whether the one it is bound to still exists — a deleted
+ * program otherwise only shows up as an empty answer after sending a message.
+ */
+const sessionPrograms = ref<{ bound: SessionProgramRef | null; used: SessionProgramRef[] }>({
+  bound: null,
+  used: [],
+})
+const boundProgramMissing = computed(() => sessionPrograms.value.bound?.exists === false)
+const usedPrograms = computed(() =>
+  sessionPrograms.value.used.filter(p => p.exists && !!p.name && !projectPrograms.value.includes(p.name as string)),
+)
+
+async function loadSessionPrograms(id: string | null | undefined) {
+  if (!id) {
+    sessionPrograms.value = { bound: null, used: [] }
+    return
+  }
+  try {
+    const { data } = await agentApi.sessionPrograms(id)
+    sessionPrograms.value = { bound: data.bound ?? null, used: data.used ?? [] }
+  } catch {
+    sessionPrograms.value = { bound: null, used: [] }
+  }
+}
+
 /** Load the program list of the active session's project. */
 async function loadProjectPrograms() {
   const project = activeSessionMeta.value?.projectName
@@ -1622,6 +1663,7 @@ async function onProgramChange(event: Event) {
     const { data } = await agentApi.updateSession(id, { programName: value || undefined })
     const entry = findSessionById(id)
     if (entry) entry.currentProgram = data.currentProgram ?? null
+    void loadSessionPrograms(id)
   } catch (e: any) {
     errorMsg.value = e?.response?.data?.error || e?.message || 'Could not switch program.'
   } finally {
@@ -1669,6 +1711,7 @@ async function selectSession(id: string) {
   // the (potentially slow) getMessages below is in flight.
   startStreamPolling(id)
   void loadProjectPrograms()
+  void loadSessionPrograms(id)
 
   // Set model name from session info. If the session isn't in the list
   // (e.g. a sub-agent opened from the tree), fall back to a global
@@ -4899,6 +4942,25 @@ watch(
   letter-spacing: 0.02em;
   color: #8a8f98;
   text-transform: uppercase;
+}
+
+/* The bound program is gone: the conversation cannot run until another is picked. */
+.program-picker-gone {
+  color: var(--vscode-errorForeground, #ff8f8f);
+  font-weight: 600;
+}
+
+.program-picker-alert {
+  display: inline-block;
+  margin-left: 4px;
+  width: 12px;
+  height: 12px;
+  line-height: 12px;
+  text-align: center;
+  border-radius: 50%;
+  font-size: 9px;
+  color: #1e1e2e;
+  background: var(--vscode-errorForeground, #ff8f8f);
 }
 
 .program-picker-missing {
