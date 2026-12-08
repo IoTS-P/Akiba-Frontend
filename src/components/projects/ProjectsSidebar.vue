@@ -104,6 +104,7 @@ import { nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import TreeRow from '@/components/projects/TreeRow.vue'
 import { projectApi, fileApi } from '@/services/api'
 import { pendingBinary, clearPendingBinary } from '@/stores/pendingImport'
+import { begin, finish } from '@/stores/notices'
 
 interface Entry {
   path: string
@@ -286,19 +287,20 @@ async function placeBinary(project: string, folder: string) {
 async function attachBinary(binary: { id: number; name: string }, project: string, folder: string) {
   error.value = ''
   importing.value = new Set(importing.value).add(project)
+  const notice = begin(`Adding ${binary.name} to ${project}${folder ? `/${folder}` : ''}`)
   try {
     const { data } = await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
     if ((data as { alreadyPresent?: boolean }).alreadyPresent) {
       // Not a conflict: that folder already holds this binary, which is what was asked for.
       error.value = ''
-      importingNote.value = `${binary.name} is already in ${project}${folder ? `/${folder}` : ''}`
-      window.setTimeout(() => (importingNote.value = ''), 3000)
+      finish(notice, 'ok', `${binary.name} was already in ${project}${folder ? `/${folder}` : ''}`)
+    } else {
+      finish(notice, 'ok', `${binary.name} added to ${project}${folder ? `/${folder}` : ''}`)
     }
   } catch (e: any) {
-    error.value = explainFailure(
-      e?.response?.data?.error || `Could not attach ${binary.name} to ${project}.`,
-      project,
-    )
+    const message = e?.response?.data?.error || `Could not attach ${binary.name} to ${project}.`
+    error.value = explainFailure(message, project)
+    finish(notice, 'error', `${binary.name}: ${message}`)
   } finally {
     // Read the tree while the project is still marked: the write that just finished can
     // hold it for a moment, and that is not an error to show.
@@ -328,6 +330,7 @@ function draggedProgram(ev: DragEvent): { project: string; path: string } | null
  */
 async function moveProgram(from: { project: string; path: string }, project: string, folder: string) {
   error.value = ''
+  const notice = begin(`Moving ${from.path} to ${project}${folder ? `/${folder}` : ''}`)
   try {
     if (from.project === project) {
       await projectApi.moveEntry(project, from.path, folder)
@@ -346,8 +349,11 @@ async function moveProgram(from: { project: string; path: string }, project: str
       detail: { fromProject: from.project, fromPath: from.path, toProject: project, toPath },
     }))
     await onChanged(from.project, project)
+    finish(notice, 'ok', `Moved ${from.path} to ${project}${folder ? `/${folder}` : ''}`)
   } catch (e: any) {
-    error.value = explainFailure(e?.response?.data?.error || 'Move failed.', project)
+    const message = e?.response?.data?.error || 'Move failed.'
+    error.value = explainFailure(message, project)
+    finish(notice, 'error', message)
   }
 }
 
@@ -372,6 +378,10 @@ async function importInto(project: string, folder: string, ev: DragEvent) {
   if (!files.length) return
   error.value = ''
   importing.value = new Set(importing.value).add(project)
+  const notice = begin(
+    `Importing ${files.length === 1 ? files[0].name : `${files.length} files`} into ${project}`,
+  )
+  let failure = ''
   try {
     for (const file of files) {
       const form = new FormData()
@@ -386,8 +396,11 @@ async function importInto(project: string, folder: string, ev: DragEvent) {
       await projectApi.importBinary(project, { binaryId: String(id), folder })
     }
   } catch (e: any) {
-    error.value = explainFailure(e?.response?.data?.error || 'Import failed.', project)
+    failure = e?.response?.data?.error || 'Import failed.'
+    error.value = explainFailure(failure, project)
   } finally {
+    if (failure) finish(notice, 'error', failure)
+    else finish(notice, 'ok', `Imported into ${project}${folder ? `/${folder}` : ''}`)
     // Read the tree while the project is still marked: the write that just finished can
     // hold it for a moment, and that is not an error to show.
     await reload(project)

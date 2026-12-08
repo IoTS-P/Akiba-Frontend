@@ -80,6 +80,9 @@
           <span class="nav-label">{{ item.title }}</span>
         </button>
       </nav>
+      <!-- Work that finishes after the click: imports, moves, deletions. -->
+      <NoticeBar />
+
       <div class="sidebar-footer">
         <div class="instance">
           <span class="instance-label">Instance</span>
@@ -215,6 +218,7 @@ import { useInstanceStore } from '@/stores/instance'
 import { parkBinary } from '@/stores/pendingImport'
 import { setActiveSession, requestNewSession } from '@/stores/agentSession'
 import SystemStatus from '@/components/SystemStatus.vue'
+import NoticeBar from '@/components/layout/NoticeBar.vue'
 import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
 import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
 import { useHumanInTheLoop } from '@/composables/useHumanInTheLoop'

@@ -74,6 +74,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { fileApi, projectApi, type FileEntry } from '@/services/api'
 import { selectedFile, selectFile } from '@/stores/fileSelection'
+import { begin, finish } from '@/stores/notices'
 
 defineEmits<{ open: [id: number, name: string] }>()
 
@@ -173,6 +174,9 @@ function pickFiles() {
     if (!picked.length) return
     error.value = ''
     loading.value = true
+    const notice = begin(
+      picked.length === 1 ? `Importing ${picked[0].name}` : `Importing ${picked.length} files`,
+    )
     try {
       for (const file of picked) {
         const form = new FormData()
@@ -180,8 +184,11 @@ function pickFiles() {
         await fileApi.import(form)
       }
       await load(0)
+      finish(notice, 'ok', picked.length === 1 ? `${picked[0].name} imported` : `${picked.length} files imported`)
     } catch (e: any) {
-      error.value = e?.response?.data?.error || 'Import failed.'
+      const message = e?.response?.data?.error || 'Import failed.'
+      error.value = message
+      finish(notice, 'error', message)
     } finally {
       loading.value = false
     }
@@ -246,15 +253,18 @@ async function remove() {
   menu.show = false
   if (!file) return
   if (!window.confirm(`Delete ${file.name}? Projects using it will lose the binary.`)) return
+  const notice = begin(`Deleting ${file.name}`)
   try {
     await fileApi.delete([file.id])
     files.value = files.value.filter(f => f.id !== file.id)
+    finish(notice, 'ok', `${file.name} deleted`)
     if (selectedId.value === file.id) {
       selectFile({ id: -1, name: '' })
       selectedFile.value = null
     }
-  } catch {
+  } catch (e: any) {
     error.value = 'Delete failed.'
+    finish(notice, 'error', `${file.name}: ${e?.response?.data?.error || 'delete failed'}`)
   }
 }
 
