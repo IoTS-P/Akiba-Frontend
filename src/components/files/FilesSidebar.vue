@@ -71,9 +71,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { fileApi, projectApi, type FileEntry } from '@/services/api'
-import { selectedFile, selectFile } from '@/stores/fileSelection'
+import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
 import { begin, finish } from '@/stores/notices'
 
 defineEmits<{ open: [id: number, name: string] }>()
@@ -184,6 +184,7 @@ function pickFiles() {
         await fileApi.import(form)
       }
       await load(0)
+      markFilesChanged()
       finish(notice, 'ok', picked.length === 1 ? `${picked[0].name} imported` : `${picked.length} files imported`)
     } catch (e: any) {
       const message = e?.response?.data?.error || 'Import failed.'
@@ -258,6 +259,7 @@ async function remove() {
     await fileApi.delete([file.id])
     files.value = files.value.filter(f => f.id !== file.id)
     finish(notice, 'ok', `${file.name} deleted`)
+    markFilesChanged()
     if (selectedId.value === file.id) {
       selectFile({ id: -1, name: '' })
       selectedFile.value = null
@@ -267,6 +269,9 @@ async function remove() {
     finish(notice, 'error', `${file.name}: ${e?.response?.data?.error || 'delete failed'}`)
   }
 }
+
+// Another list (the Files page) may have deleted or imported something.
+watch(filesVersion, () => void load(0))
 
 onMounted(() => {
   void load(0)

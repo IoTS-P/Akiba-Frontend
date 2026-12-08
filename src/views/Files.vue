@@ -26,6 +26,7 @@
           draggable="true"
           @click="select(f)"
           @dragstart="onDragStart($event, f)"
+          @contextmenu.prevent="openMenu($event, f)"
         >
           <span class="id">{{ f.id }}</span>
           <span class="divider"></span>
@@ -34,6 +35,14 @@
       </div>
 
       <button v-if="hasMore && !query" class="more" @click="loadMore">Load more</button>
+
+      <div
+        v-if="menu.show"
+        class="ctx"
+        :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
+      >
+        <div class="ctx-item danger" @click="remove">Delete file</div>
+      </div>
     </section>
 
     <section class="pane record-pane">
@@ -46,12 +55,48 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import FileRecordPanel from '@/components/files/FileRecordPanel.vue'
 import { fileApi, type FileEntry } from '@/services/api'
-import { selectedFile, selectFile } from '@/stores/fileSelection'
+import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
+import { begin, finish } from '@/stores/notices'
 
 const PAGE = 50
+
+const menu = reactive({ show: false, x: 0, y: 0, file: null as FileEntry | null })
+
+function openMenu(ev: MouseEvent, file: FileEntry) {
+  menu.file = file
+  menu.x = ev.clientX
+  menu.y = ev.clientY
+  menu.show = true
+}
+
+function closeMenu() {
+  menu.show = false
+}
+
+/** Deleting from this list is the same act as deleting from the sidebar. */
+async function remove() {
+  const file = menu.file
+  menu.show = false
+  if (!file) return
+  if (!window.confirm(`Delete ${file.name}? Projects using it will lose the binary.`)) return
+  const notice = begin(`Deleting ${file.name}`)
+  try {
+    await fileApi.delete([file.id])
+    files.value = files.value.filter(f => f.id !== file.id)
+    if (selectedFile.value?.id === file.id) selectedFile.value = null
+    markFilesChanged()
+    finish(notice, 'ok', `${file.name} deleted`)
+  } catch (e: any) {
+    const message = e?.response?.data?.error || 'Delete failed.'
+    finish(notice, 'error', `${file.name}: ${message}`)
+  }
+}
+
+// The sidebar imports and deletes too; both lists read the same store.
+watch(filesVersion, () => void load(0))
 
 const files = ref<FileEntry[]>([])
 const query = ref('')
@@ -107,7 +152,11 @@ function onSearch() {
   }, 250)
 }
 
-onMounted(() => void load(0))
+onMounted(() => {
+  void load(0)
+  window.addEventListener('click', closeMenu)
+})
+onUnmounted(() => window.removeEventListener('click', closeMenu))
 </script>
 
 <style scoped>
@@ -212,6 +261,32 @@ onMounted(() => void load(0))
   border: 1px solid var(--akiba-chat-border);
   border-radius: 3px;
   cursor: pointer;
+}
+
+.ctx {
+  position: fixed;
+  z-index: 40;
+  min-width: 140px;
+  padding: 4px 0;
+  background: var(--akiba-chat-surface);
+  border: 1px solid var(--akiba-chat-border);
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+
+.ctx-item {
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--akiba-chat-text);
+  cursor: pointer;
+}
+
+.ctx-item:hover {
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06));
+}
+
+.ctx-item.danger {
+  color: var(--vscode-errorForeground, #ff8f8f);
 }
 
 .hint {
