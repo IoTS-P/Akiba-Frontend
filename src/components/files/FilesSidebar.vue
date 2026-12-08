@@ -4,10 +4,10 @@
       <input v-model="query" type="search" placeholder="Search files…" aria-label="Search files" @input="onSearch" />
     </div>
 
-    <div class="list" @contextmenu.self.prevent="closeMenu">
+    <div class="list" @contextmenu.self.prevent="openBlankMenu($event)">
       <div v-if="loading && !files.length" class="hint">Loading…</div>
       <div v-else-if="!files.length" class="hint">
-        No files yet. Import binaries from the Files page or by importing into a project.
+        No files yet. Right-click here to import, or drop a file on a project.
       </div>
 
       <div
@@ -80,6 +80,9 @@
       <template v-if="menu.kind === 'value'">
         <div class="ctx-item" @click="copyValue">Copy value</div>
       </template>
+      <template v-else-if="menu.kind === 'blank'">
+        <div class="ctx-item" @click="pickFiles">Import files…</div>
+      </template>
       <template v-else>
         <div class="ctx-item danger" @click="remove">Delete file</div>
       </template>
@@ -119,7 +122,7 @@ const menu = reactive({
   show: false,
   x: 0,
   y: 0,
-  kind: 'file' as 'file' | 'value',
+  kind: 'file' as 'file' | 'value' | 'blank',
   file: null as FileEntry | null,
   value: '' as string,
 })
@@ -159,6 +162,46 @@ function fullValue(value: unknown): string {
 function shortValue(value: unknown): string {
   const text = fullValue(value).replace(/\s+/g, ' ')
   return text.length > SHORT_LIMIT ? `${text.slice(0, SHORT_LIMIT)}…` : (text || '—')
+}
+
+/** The list's empty space is where importing lives; the page beside it stays empty. */
+function openBlankMenu(ev: MouseEvent) {
+  menu.kind = 'blank'
+  menu.show = true
+  menu.x = ev.clientX
+  menu.y = ev.clientY
+}
+
+/**
+ * Import binaries into the store without naming a project.
+ *
+ * The file gets its id here; attaching it to a project is a separate step (drag it onto
+ * the project tree), which is also what the import pipeline does internally.
+ */
+function pickFiles() {
+  menu.show = false
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = true
+  input.onchange = async () => {
+    const picked = [...(input.files ?? [])]
+    if (!picked.length) return
+    error.value = ''
+    loading.value = true
+    try {
+      for (const file of picked) {
+        const form = new FormData()
+        form.append('files', file, file.name)
+        await fileApi.import(form)
+      }
+      await load(0)
+    } catch (e: any) {
+      error.value = e?.response?.data?.error || 'Import failed.'
+    } finally {
+      loading.value = false
+    }
+  }
+  input.click()
 }
 
 async function load(offset = 0) {

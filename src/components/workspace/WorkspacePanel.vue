@@ -2,7 +2,7 @@
   <div class="workspace-panel" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent="onDrop">
     <div class="panel-header">
       <span class="panel-title">Workspace</span>
-      <button class="icon-btn" title="New file" @click="createFile">＋</button>
+      <button class="icon-btn" title="New file" @click="startDraft('file')">＋</button>
       <button class="icon-btn" title="Refresh" @click="load('')">↻</button>
       <button class="close-btn" title="Close workspace" @click="$emit('close')">×</button>
     </div>
@@ -105,17 +105,6 @@ async function load(path: string) {
     tree.value = data.entries
   } catch (e: any) {
     error.value = e?.response?.data?.error || 'Could not read the workspace.'
-  }
-}
-
-async function createFile() {
-  const name = window.prompt('New file name')
-  if (!name) return
-  try {
-    await workspaceApi.writeFile(props.scope, name, '')
-    await load('')
-  } catch {
-    error.value = 'Could not create the file.'
   }
 }
 

@@ -26,10 +26,22 @@
         <div class="ctx-item" @click="moveEntry">Move to…</div>
         <div class="ctx-sep"></div>
       </template>
-      <div v-else class="ctx-item" @click="newFolder">New folder inside</div>
+      <div v-else class="ctx-item" @click="startDraft">New folder inside</div>
       <div class="ctx-item" @click="copyPath">Copy path</div>
       <div class="ctx-sep"></div>
       <div class="ctx-item danger" @click="remove">Delete</div>
+    </div>
+
+    <div v-if="draft.open" class="draft" :style="{ paddingLeft: ((depth + 1) * 12 + 16) + 'px' }">
+      <input
+        ref="draftInput"
+        v-model="draft.name"
+        class="draft-input"
+        placeholder="Folder name"
+        @keyup.enter="commitDraft"
+        @keyup.esc="draft.open = false"
+        @blur="commitDraft"
+      />
     </div>
 
     <template v-if="entry.folder && expanded">
@@ -50,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { projectApi } from '@/services/api'
 import { copyText } from '@/utils/clipboard'
 
@@ -78,6 +90,9 @@ const emit = defineEmits<{
 
 const expanded = ref(false)
 const menu = ref(false)
+/** A name is typed where the folder will appear, not into a dialog over the page. */
+const draft = reactive({ open: false, name: '' })
+const draftInput = ref<HTMLInputElement | null>(null)
 
 /** Children come from the project's one tree response, not from a request per folder. */
 const children = computed(() => {
@@ -205,10 +220,22 @@ async function moveEntry() {
   }
 }
 
-async function newFolder() {
+function startDraft() {
   menu.value = false
-  const name = window.prompt('Folder name')
-  if (!name) return
+  // The draft row sits inside the folder, so the folder has to be open for it to show.
+  expanded.value = true
+  draft.open = true
+  draft.name = ''
+  nextTick(() => draftInput.value?.focus())
+}
+
+async function commitDraft() {
+  const name = draft.name.trim()
+  if (!draft.open || !name) {
+    draft.open = false
+    return
+  }
+  draft.open = false
   try {
     await projectApi.createFolder(props.project, props.entry.path, name)
     emit('changed')
@@ -235,6 +262,21 @@ async function remove() {
 </script>
 
 <style scoped>
+/* A name typed in a row of the tree, the way an editor adds a folder. */
+.draft {
+  padding: 2px 8px 2px 0;
+}
+
+.draft-input {
+  width: calc(100% - 8px);
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--akiba-chat-text);
+  background: var(--akiba-chat-surface);
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 3px;
+  outline: none;
+}
 .row {
   display: flex;
   align-items: center;

@@ -12,6 +12,18 @@
       @drop.prevent="dropOnEmpty"
       :class="{ 'drop-target': dragOver }"
     >
+      <div v-if="draft.kind === 'project'" class="draft">
+        <input
+          ref="draftInput"
+          v-model="draft.name"
+          class="draft-input"
+          placeholder="Project name"
+          @keyup.enter="commitDraft"
+          @keyup.esc="draft.kind = ''"
+          @blur="commitDraft"
+        />
+      </div>
+
       <div v-for="p in projects" :key="p.name" class="project">
         <div
           class="project-row"
@@ -31,6 +43,17 @@
         </div>
 
         <template v-if="open.has(p.name)">
+          <div v-if="draft.kind === 'folder' && draft.project === p.name" class="draft draft-in-tree">
+            <input
+              ref="draftInput"
+              v-model="draft.name"
+              class="draft-input"
+              placeholder="Folder name"
+              @keyup.enter="commitDraft"
+              @keyup.esc="draft.kind = ''"
+              @blur="commitDraft"
+            />
+          </div>
           <div v-if="loading[p.name]" class="hint">Loading…</div>
           <TreeRow
             v-for="e in rootsOf(p.name)"
@@ -71,7 +94,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import TreeRow from '@/components/projects/TreeRow.vue'
 import { projectApi, fileApi } from '@/services/api'
 
@@ -294,28 +317,46 @@ function projectMenu(ev: MouseEvent, name: string) {
   ctx.exportWorkspace = ev.shiftKey
 }
 
-async function newProject() {
+/** A name is typed in the list, where the entry will appear — not in a dialog. */
+const draft = reactive({ kind: '' as '' | 'project' | 'folder', project: '', name: '' })
+const draftInput = ref<HTMLInputElement | null>(null)
+
+function startDraft(kind: 'project' | 'folder', project = '') {
   ctx.show = false
-  const name = window.prompt('New project name')
-  if (!name) return
+  draft.kind = kind
+  draft.project = project
+  draft.name = ''
+  nextTick(() => draftInput.value?.focus())
+}
+
+async function commitDraft() {
+  const kind = draft.kind
+  const name = draft.name.trim()
+  const project = draft.project
+  if (!kind || !name) {
+    draft.kind = ''
+    return
+  }
+  draft.kind = ''
   try {
-    await projectApi.create(name)
-    await loadProjects()
-  } catch {
-    error.value = 'Could not create the project.'
+    if (kind === 'project') {
+      await projectApi.create(name)
+      await loadProjects()
+    } else {
+      await projectApi.createFolder(project, '/', name)
+      await reload(project)
+    }
+  } catch (e: any) {
+    error.value = e?.response?.data?.error || 'Could not create the entry.'
   }
 }
 
-async function newRootFolder() {
-  ctx.show = false
-  const name = window.prompt('Folder name')
-  if (!name) return
-  try {
-    await projectApi.createFolder(ctx.project, '/', name)
-    await reload(ctx.project)
-  } catch {
-    error.value = 'Could not create the folder.'
-  }
+function newProject() {
+  startDraft('project')
+}
+
+function newRootFolder() {
+  startDraft('folder', ctx.project)
 }
 
 function pickGar() {
@@ -381,6 +422,25 @@ void emit
 </script>
 
 <style scoped>
+/* A name typed where the entry will appear, the way an editor adds one. */
+.draft {
+  padding: 2px 8px;
+}
+
+.draft-in-tree {
+  padding-left: 20px;
+}
+
+.draft-input {
+  width: 100%;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--akiba-chat-text);
+  background: var(--akiba-chat-surface);
+  border: 1px solid var(--vscode-focusBorder);
+  border-radius: 3px;
+  outline: none;
+}
 .projects-sidebar {
   display: flex;
   flex-direction: column;
