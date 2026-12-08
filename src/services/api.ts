@@ -544,7 +544,19 @@ export const projectApi = {
       metadataRecorded?: boolean
     }>(`/projects/${encodeURIComponent(projectName)}/programs/reimport`, body),
   /** Import a binary from the selected instance into a project folder. */
-  importBinary: (name: string, payload: { binaryId: string; folder?: string; asName?: string }) =>
+  importBinary: (
+    name: string,
+    payload: {
+      binaryId: string
+      folder?: string
+      asName?: string
+      /** One-off language, e.g. DATA:LE:64:default for a file with no readable header. */
+      languageId?: string
+      compilerSpecId?: string
+      format?: string
+      baseAddress?: string
+    },
+  ) =>
     api.post<{ target: string; program: string; folder: string }>(
       `/projects/${encodeURIComponent(name)}/programs/import`,
       payload

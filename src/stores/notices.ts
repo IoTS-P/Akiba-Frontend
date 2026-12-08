@@ -20,6 +20,9 @@ export interface Notice {
    * A question from an agent is only useful if the bar can take you there.
    */
   sessionId?: string
+  /** A button offering the follow-up this notice implies, e.g. retrying as raw data. */
+  actionLabel?: string
+  action?: () => void
 }
 
 /** Newest first. Bounded: a long session should not accumulate forever. */
@@ -37,6 +40,24 @@ export function begin(text: string): number {
   const id = nextId++
   push({ id, kind: 'progress', text, at: Date.now() })
   return id
+}
+
+/** Changes what a running notice says, e.g. after each file in a batch. */
+export function update(id: number, text: string) {
+  const existing = notices.value.find(n => n.id === id)
+  if (existing) {
+    existing.text = text
+    existing.at = Date.now()
+  }
+}
+
+/** Gives a notice a button; the work it offers is the caller's. */
+export function offerAction(id: number, label: string, run: () => void) {
+  const existing = notices.value.find(n => n.id === id)
+  if (existing) {
+    existing.actionLabel = label
+    existing.action = run
+  }
 }
 
 /** Settles a notice started by [begin]. */

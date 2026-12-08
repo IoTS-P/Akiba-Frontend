@@ -20,6 +20,11 @@
         <span class="mark">{{ markFor(n.kind) }}</span>
         <span class="body">{{ n.text }}</span>
         <span v-if="n.sessionId" class="go">Open ›</span>
+        <button
+          v-if="n.actionLabel"
+          class="act"
+          @click.stop="n.action?.()"
+        >{{ n.actionLabel }}</button>
         <span class="at">{{ clock(n.at) }}</span>
         <button class="drop" title="Dismiss" @click.stop="dismiss(n.id)">×</button>
       </div>
@@ -175,6 +180,22 @@ function clock(at: number): string {
 }
 
 .row.clickable:hover {
+  background: var(--akiba-hover, rgba(255, 255, 255, 0.06));
+}
+
+.act {
+  flex: 0 0 auto;
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--akiba-info, #7fb0ff);
+  font: inherit;
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.act:hover {
   background: var(--akiba-hover, rgba(255, 255, 255, 0.06));
 }
 

@@ -284,12 +284,44 @@ async function placeBinary(project: string, folder: string) {
   await attachBinary(binary, project, folder)
 }
 
+/**
+ * Imports one binary, offering raw data when nothing in the file says what it is.
+ *
+ * The reader decides: a decoded-as-data program is still a program, but it is not the
+ * analysis they may have wanted, so it is a question rather than a fallback.
+ */
+async function importOrAsk(binary: { id: number; name: string }, project: string, folder: string) {
+  try {
+    return await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
+  } catch (e: any) {
+    const data = e?.response?.data
+    if (data?.code !== 'no_load_spec') throw e
+    const agree = window.confirm(
+      `${binary.name} has no header Ghidra recognises, so it cannot tell what the file is.\n\n` +
+        `Import it as raw data (DATA:LE:64:default)? You can change the language later ` +
+        `from the program's bar.`,
+    )
+    if (!agree) {
+      throw new Error(
+        `${binary.name} was not imported. Set its language and format on the Files page, ` +
+          `then import it again.`,
+      )
+    }
+    return await projectApi.importBinary(project, {
+      binaryId: String(binary.id),
+      folder,
+      languageId: 'DATA:LE:64:default',
+      format: 'Raw Binary',
+    })
+  }
+}
+
 async function attachBinary(binary: { id: number; name: string }, project: string, folder: string) {
   error.value = ''
   importing.value = new Set(importing.value).add(project)
   const notice = begin(`Adding ${binary.name} to ${project}${folder ? `/${folder}` : ''}`)
   try {
-    const { data } = await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
+    const { data } = await importOrAsk(binary, project, folder)
     if ((data as { alreadyPresent?: boolean }).alreadyPresent) {
       // Not a conflict: that folder already holds this binary, which is what was asked for.
       error.value = ''
@@ -298,7 +330,8 @@ async function attachBinary(binary: { id: number; name: string }, project: strin
       finish(notice, 'ok', `${binary.name} added to ${project}${folder ? `/${folder}` : ''}`)
     }
   } catch (e: any) {
-    const message = e?.response?.data?.error || `Could not attach ${binary.name} to ${project}.`
+    const message =
+      e?.response?.data?.error || e?.message || `Could not attach ${binary.name} to ${project}.`
     error.value = explainFailure(message, project)
     finish(notice, 'error', `${binary.name}: ${message}`)
   } finally {

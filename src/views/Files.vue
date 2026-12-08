@@ -15,6 +15,21 @@
           aria-label="Search files"
           @input="onSearch"
         />
+        <div class="pick-bar">
+          <label class="pick-all" title="Select every file shown">
+            <input
+              type="checkbox"
+              :checked="allPicked"
+              :indeterminate.prop="somePicked && !allPicked"
+              @change="toggleAll"
+            />
+            <span>All</span>
+          </label>
+          <span v-if="selected.size" class="picked-count">{{ selected.size }} selected</span>
+          <button class="import" :disabled="!selected.size" @click="openImport">
+            Import to project…
+          </button>
+        </div>
       </header>
 
       <div v-if="dragging" class="drop-hint">Drop to import</div>
@@ -35,6 +50,14 @@
           @dragstart="onDragStart($event, f)"
           @contextmenu.prevent="openMenu($event, f)"
         >
+          <input
+            class="pick"
+            type="checkbox"
+            :checked="selected.has(f.id)"
+            :aria-label="`Select ${f.name}`"
+            @click.stop
+            @change="togglePick(f.id)"
+          />
           <span class="id">{{ f.id }}</span>
           <span class="divider"></span>
           <span class="name">{{ f.name }}</span>
@@ -52,6 +75,29 @@
       </div>
     </section>
 
+    <div v-if="importTarget.show" class="dialog" @click.self="importTarget.show = false">
+      <form class="box" @submit.prevent="startImport">
+        <h3>Import {{ selected.size }} file{{ selected.size === 1 ? '' : 's' }}</h3>
+        <label class="field">
+          <span>Project</span>
+          <select v-model="importTarget.project">
+            <option value="" disabled>Choose a project</option>
+            <option v-for="p in importTarget.projects" :key="p.name" :value="p.name">{{ p.name }}</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Folder</span>
+          <input v-model="importTarget.folder" placeholder="/ for the root" />
+        </label>
+        <div class="actions">
+          <button type="button" class="ghost" @click="importTarget.show = false">Cancel</button>
+          <button type="submit" :disabled="!importTarget.project || importTarget.busy">
+            {{ importTarget.busy ? 'Importing…' : 'Import' }}
+          </button>
+        </div>
+      </form>
+    </div>
+
     <section class="pane record-pane">
       <FileRecordPanel
         :file-id="selectedFile?.id ?? null"
@@ -62,15 +108,152 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import FileRecordPanel from '@/components/files/FileRecordPanel.vue'
-import { fileApi, type FileEntry } from '@/services/api'
+import { fileApi, projectApi, type FileEntry } from '@/services/api'
 import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
-import { begin, finish } from '@/stores/notices'
+import { begin, finish, offerAction, update } from '@/stores/notices'
 import { importFiles } from '@/services/fileImport'
 import { useFileDrop } from '@/composables/useFileDrop'
 
 const PAGE = 50
+
+/** Ticked for a batch import; the record panel still follows the plain click. */
+const selected = ref<Set<number>>(new Set())
+const allPicked = computed(
+  () => files.value.length > 0 && files.value.every(f => selected.value.has(f.id)),
+)
+const somePicked = computed(() => selected.value.size > 0)
+
+function togglePick(id: number) {
+  const next = new Set(selected.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  selected.value = next
+}
+
+function toggleAll() {
+  selected.value = allPicked.value ? new Set() : new Set(files.value.map(f => f.id))
+}
+
+const importTarget = reactive({
+  show: false,
+  project: '',
+  folder: '',
+  busy: false,
+  projects: [] as { name: string }[],
+})
+
+async function openImport() {
+  importTarget.show = true
+  importTarget.busy = false
+  if (importTarget.projects.length) return
+  try {
+    const { data } = await projectApi.list()
+    importTarget.projects = (data.projects ?? []).map(p => ({ name: p.name }))
+  } catch {
+    importTarget.projects = []
+  }
+}
+
+/** Raw data is the only language that can hold a file whose header says nothing. */
+const RAW_DATA_LANGUAGE = 'DATA:LE:64:default'
+
+interface ImportFailure {
+  id: number
+  name: string
+  /** True when Ghidra found no load spec — the file can still be read as raw data. */
+  headerless: boolean
+  message: string
+}
+
+async function importOne(
+  file: FileEntry,
+  project: string,
+  folder: string,
+  languageId?: string,
+): Promise<ImportFailure | null> {
+  try {
+    await projectApi.importBinary(project, {
+      binaryId: String(file.id),
+      folder,
+      asName: file.name,
+      ...(languageId ? { languageId, format: 'Raw Binary' } : {}),
+    })
+    return null
+  } catch (e: any) {
+    const data = e?.response?.data
+    return {
+      id: file.id,
+      name: file.name,
+      headerless: data?.code === 'no_load_spec',
+      message: data?.error || 'Import failed',
+    }
+  }
+}
+
+/**
+ * Imports one file after another, reporting progress as it goes.
+ *
+ * Files whose header says nothing are not an error to hide: they are listed by name and
+ * offered a second pass as raw data, which is the only reading left.
+ */
+async function importBatch(rows: FileEntry[], project: string, folder: string, languageId?: string) {
+  const notice = begin(`Importing ${rows.length} into ${project}`)
+  const failures: ImportFailure[] = []
+  let done = 0
+  for (const file of rows) {
+    const failure = await importOne(file, project, folder, languageId)
+    done += 1
+    if (failure) failures.push(failure)
+    update(
+      notice,
+      `Importing ${done}/${rows.length} into ${project}` +
+        (failures.length ? ` · ${failures.length} failed` : ''),
+    )
+  }
+
+  markFilesChanged()
+  const imported = rows.length - failures.length
+  if (!failures.length) {
+    finish(notice, 'ok', `Imported ${imported} file${imported === 1 ? '' : 's'} into ${project}`)
+    return
+  }
+
+  const headerless = failures.filter(f => f.headerless)
+  const other = failures.filter(f => !f.headerless)
+  const parts = [`Imported ${imported} of ${rows.length} into ${project}`]
+  if (headerless.length) {
+    parts.push(`no readable header: ${headerless.map(f => f.name).join(', ')}`)
+  }
+  if (other.length) {
+    parts.push(`${other.length} failed: ${other.map(f => `${f.name} (${f.message})`).join(', ')}`)
+  }
+  finish(notice, 'error', parts.join(' · '))
+
+  if (headerless.length && !languageId) {
+    const retry = rows.filter(f => headerless.some(h => h.id === f.id))
+    offerAction(notice, `Import ${headerless.length} as raw data`, () => {
+      void importBatch(retry, project, folder, RAW_DATA_LANGUAGE)
+    })
+  }
+}
+
+async function startImport() {
+  if (!importTarget.project) return
+  const rows = files.value.filter(f => selected.value.has(f.id))
+  if (!rows.length) return
+  const project = importTarget.project
+  const folder = importTarget.folder.trim()
+  importTarget.busy = true
+  importTarget.show = false
+  selected.value = new Set()
+  try {
+    await importBatch(rows, project, folder)
+  } finally {
+    importTarget.busy = false
+  }
+}
 
 const menu = reactive({ show: false, x: 0, y: 0, file: null as FileEntry | null })
 
@@ -213,6 +396,113 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 .record-pane {
   flex: 1;
   overflow: hidden;
+}
+
+.pick {
+  flex: 0 0 auto;
+  margin: 0 2px 0 0;
+}
+
+.pick-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+}
+
+.pick-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.picked-count {
+  color: var(--vscode-foreground, #e6e9f5);
+}
+
+.import {
+  margin-left: auto;
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-foreground, #e6e9f5);
+  font: inherit;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.import:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.box {
+  min-width: 320px;
+  padding: 16px;
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 8px;
+  background: var(--akiba-chat-bg, #1e1e2e);
+  color: var(--vscode-foreground, #e6e9f5);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.box h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+}
+
+.field select,
+.field input {
+  background: var(--akiba-input, #262637);
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  padding: 4px 6px;
+}
+
+.actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.actions button {
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 4px;
+  background: var(--akiba-info, #7fb0ff);
+  color: #14141f;
+  font: inherit;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.actions .ghost {
+  background: transparent;
+  color: var(--vscode-foreground, #e6e9f5);
 }
 
 .pane-head {
