@@ -347,12 +347,14 @@
                tool_start event when a tool begins, so the card appears while
                the work is happening instead of only once it is stored. -->
           <div v-if="liveTools.length" class="live-tools">
-            <div v-for="t in liveTools" :key="t.id" class="live-tool">
-              <span class="live-tool-spinner"></span>
+            <div v-for="t in liveTools" :key="t.id" class="live-tool" :class="{ done: !!t.finishedAt }">
+              <span v-if="!t.finishedAt" class="live-tool-spinner"></span>
+              <span v-else class="live-tool-done" aria-label="Finished">✓</span>
               <span class="live-tool-name">{{ t.name }}</span>
               <span class="live-tool-args">{{ t.summary }}</span>
-              <span class="live-tool-elapsed">{{ elapsedLabel(t.startedAt) }}</span>
+              <span class="live-tool-elapsed">{{ elapsedLabel(t.startedAt, t.finishedAt) }}</span>
               <button
+                v-if="!t.finishedAt"
                 class="live-tool-stop"
                 :disabled="stoppingTools.has(t.id)"
                 @click="stopTool(t.id)"
@@ -702,10 +704,21 @@ const activeSessionRow = computed(() =>
  * server restart (or by another tab) is invisible to it, which used to leave a
  * disabled Send button and no way to stop. The session row is the authority.
  */
+/**
+ * Set the moment the stream reports the generation finished cleanly.
+ *
+ * The session row only catches up on the next status tick (three seconds), so without
+ * this the spinner and the disabled composer outlived the answer by a poll. A new
+ * generation or a new send clears it again.
+ */
+const streamTurnOver = ref(false)
+
 const turnRunning = computed(() =>
-  sending.value ||
-  activeSessionRow.value?.runtimeState === 'running' ||
-  activeSessionRow.value?.status === 'running'
+  !streamTurnOver.value && (
+    sending.value ||
+    activeSessionRow.value?.runtimeState === 'running' ||
+    activeSessionRow.value?.status === 'running'
+  )
 )
 const errorMsg = ref('')
 const input = ref('')
@@ -1751,6 +1764,8 @@ async function sendMessage() {
   if (!activeSessionId.value || !input.value.trim() || sending.value) return
   const content = input.value
   const sessionForSend = activeSessionId.value
+  // A new send starts a new turn, whatever the previous one left behind.
+  streamTurnOver.value = false
   input.value = ''
   errorMsg.value = ''
   sendingSessionId.value = activeSessionId.value
@@ -1873,6 +1888,12 @@ interface LiveTool {
   /** One line saying what this call is doing, for the card. */
   summary: string
   startedAt: number
+  /**
+   * When the call ended, if it has. A finished card stays on screen until the stored
+   * message that lists its call arrives: removing it the moment `tool_end` lands made
+   * the row flicker out for the length of one poll.
+   */
+  finishedAt?: number
 }
 
 /** Tool calls that are running right now, in start order. */
@@ -1904,8 +1925,8 @@ function stopClock() {
 }
 
 /** Seconds a tool has been running, as a short label. */
-function elapsedLabel(startedAt: number): string {
-  const secs = Math.max(0, Math.round((clockTick.value - startedAt) / 1000))
+function elapsedLabel(startedAt: number, finishedAt?: number): string {
+  const secs = Math.max(0, Math.round(((finishedAt ?? clockTick.value) - startedAt) / 1000))
   if (secs < 60) return `${secs}s`
   return `${Math.floor(secs / 60)}m ${secs % 60}s`
 }
@@ -1942,6 +1963,10 @@ function describeToolArgs(raw: string): string {
  * next generation continues in a fresh bubble beneath it.
  */
 function commitStreamingText() {
+  // The rendered markdown is refreshed on a 150 ms throttle, so reading it first could
+  // freeze a version missing the last few tokens; those then typed themselves again
+  // into the next bubble — the same sentence, twice.
+  renderStreamingNow()
   const html = streamingHtml.value || streamingText.value
   if (!html) return
   streamCommits.value = [...streamCommits.value, { html }]
@@ -1993,11 +2018,14 @@ function applyToolEvent(kind: string, payload: string) {
     }
     startClock()
   } else {
-    liveTools.value = liveTools.value.filter(t => t.id !== id)
+    // Keep the card, mark it done: the stored message is what finally replaces it.
+    liveTools.value = liveTools.value.map(t =>
+      t.id === id ? { ...t, finishedAt: t.finishedAt ?? Date.now() } : t,
+    )
     if (stoppingTools.value.has(id)) {
       stoppingTools.value = new Set([...stoppingTools.value].filter(x => x !== id))
     }
-    if (!liveTools.value.length) stopClock()
+    if (!liveTools.value.some(t => !t.finishedAt)) stopClock()
   }
 }
 
@@ -2319,6 +2347,7 @@ async function pollStreamChunksOnce() {
       // (Resetting to 0 and returning here was the bug that dropped the
       // new generation's early chunks for one whole poll interval.)
       streamPollGeneration = data.generation
+      streamTurnOver.value = false
       targetText = ''
       streamingText.value = ''
       streamingHtml.value = ''
@@ -2438,6 +2467,11 @@ function finishStreaming(error?: string | null) {
   // answer looked truncated and then jumped.)
   streamInterruptedError.value = null
   streamFinalized.value = true
+  // The answer is complete: the turn is over as far as the user is concerned. Waiting
+  // for the next status poll to say so left a spinner and a disabled Send button for
+  // up to three seconds after the last token.
+  streamTurnOver.value = true
+  void refreshActiveStatus()
   const finalText = targetText
   const lastRowIdBefore = messages.value[messages.value.length - 1]?.messageId
   targetText = ''
@@ -2489,9 +2523,12 @@ function settleStreamIfPersisted(rows: Array<{ role: string; content?: string | 
   if (!last || last.role !== 'assistant') return
   const stored = (last.content ?? '').trim()
   const typed = (targetText || streamingText.value).trim()
-  // A mid-turn tool-call row is shorter than the answer still being streamed;
-  // clearing on it would swallow the rest of the generation.
-  if (stored && typed && !typed.startsWith(stored)) return
+  // Retire the bubble only when the stored row already covers what is on screen. A
+  // mid-turn row is shorter than the answer still streaming, and clearing on it left
+  // the same paragraph on screen twice: once as the row, once as it kept typing.
+  const covered = stored.length > 0 && typed.length > 0 &&
+    stored.length >= typed.length && stored.startsWith(typed)
+  if (typed.length === 0 || stored.length === 0 || !covered) return
   targetText = ''
   streamingChunkCount.value = 0
   stopTypewriter()
@@ -4566,6 +4603,17 @@ watch(
   gap: 6px;
   align-self: flex-start;
   margin: 4px 0 8px;
+}
+
+.live-tool.done {
+  opacity: 0.75;
+}
+
+.live-tool-done {
+  width: 12px;
+  text-align: center;
+  color: var(--success, #8bd18b);
+  font-size: 0.7rem;
 }
 
 .live-tool {
