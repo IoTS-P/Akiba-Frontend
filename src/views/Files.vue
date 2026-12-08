@@ -1,14 +1,210 @@
 <template>
-  <div class="files-blank"></div>
+  <div class="files-page">
+    <section class="pane list-pane">
+      <header class="pane-head">
+        <input
+          v-model="query"
+          type="search"
+          placeholder="Search files…"
+          aria-label="Search files"
+          @input="onSearch"
+        />
+      </header>
+
+      <div v-if="loading && !files.length" class="hint">Loading…</div>
+      <div v-else-if="!files.length" class="hint">
+        No files yet. Right-click the sidebar list to import, or drop a file on a project.
+      </div>
+
+      <div class="rows">
+        <div
+          v-for="f in files"
+          :key="f.id"
+          class="row"
+          :class="{ selected: selectedFile?.id === f.id }"
+          :title="f.name"
+          @click="select(f)"
+        >
+          <span class="id">{{ f.id }}</span>
+          <span class="divider"></span>
+          <span class="name">{{ f.name }}</span>
+        </div>
+      </div>
+
+      <button v-if="hasMore && !query" class="more" @click="loadMore">Load more</button>
+    </section>
+
+    <section class="pane record-pane">
+      <FileRecordPanel
+        :file-id="selectedFile?.id ?? null"
+        :file-name="selectedFile?.name ?? ''"
+      />
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
-// Nothing here on purpose: the file list lives in the sidebar, and the editor area belongs to
-// whatever is opened from it.
+import { onMounted, ref } from 'vue'
+import FileRecordPanel from '@/components/files/FileRecordPanel.vue'
+import { fileApi, type FileEntry } from '@/services/api'
+import { selectedFile, selectFile } from '@/stores/fileSelection'
+
+const PAGE = 50
+
+const files = ref<FileEntry[]>([])
+const query = ref('')
+const loading = ref(false)
+const hasMore = ref(false)
+
+function select(file: FileEntry) {
+  selectFile({ id: file.id, name: file.name })
+}
+
+async function load(offset = 0) {
+  loading.value = true
+  try {
+    const { data } = await fileApi.list(offset, PAGE)
+    const rows = [...(data.files ?? [])].sort((a, b) => a.id - b.id)
+    files.value = offset === 0 ? rows : [...files.value, ...rows]
+    hasMore.value = files.value.length < (data.total ?? 0)
+  } catch {
+    // The sidebar already reports a failed list; a second message here would be noise.
+  } finally {
+    loading.value = false
+  }
+}
+
+function loadMore() {
+  void load(files.value.length)
+}
+
+let searchTimer: number | undefined
+function onSearch() {
+  window.clearTimeout(searchTimer)
+  searchTimer = window.setTimeout(async () => {
+    const q = query.value.trim()
+    if (!q) return void load(0)
+    loading.value = true
+    try {
+      const { data } = await fileApi.search(q)
+      files.value = data.files as unknown as FileEntry[]
+      hasMore.value = false
+    } finally {
+      loading.value = false
+    }
+  }, 250)
+}
+
+onMounted(() => void load(0))
 </script>
 
 <style scoped>
-.files-blank {
+.files-page {
+  display: flex;
   height: 100%;
+  min-height: 0;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The list is a fixed column: the record beside it is what needs the room. */
+.list-pane {
+  flex: 0 0 300px;
+  border-right: 1px solid var(--akiba-chat-border);
+}
+
+.record-pane {
+  flex: 1;
+  overflow: hidden;
+}
+
+.pane-head {
+  padding: 8px;
+  border-bottom: 1px solid var(--akiba-chat-border);
+}
+
+.pane-head input {
+  width: 100%;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--akiba-chat-text);
+  background: var(--akiba-chat-surface);
+  border: 1px solid var(--akiba-chat-border);
+  border-radius: 3px;
+  outline: none;
+}
+
+.rows {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--akiba-chat-text-muted);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+}
+
+.row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.05));
+}
+
+.row.selected {
+  background: var(--vscode-list-activeSelectionBackground, rgba(127, 176, 255, 0.16));
+  border-left-color: var(--vscode-focusBorder);
+  color: var(--akiba-chat-text);
+}
+
+.row .id {
+  flex: 0 0 auto;
+  min-width: 28px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.row .divider {
+  width: 1px;
+  height: 12px;
+  background: var(--akiba-chat-border);
+}
+
+.row .name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row .size {
+  flex: 0 0 auto;
+  font-size: 11px;
+  opacity: 0.7;
+}
+
+.more {
+  margin: 6px 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--akiba-chat-text);
+  background: transparent;
+  border: 1px solid var(--akiba-chat-border);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.hint {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--akiba-chat-text-muted);
 }
 </style>

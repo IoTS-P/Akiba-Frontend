@@ -30,59 +30,12 @@
       <button v-if="hasMore && !query" class="more" @click="loadMore">Load more</button>
     </div>
 
-    <!-- A binary id is more than one row: sessions, executions and whatever a
-         module wrote all point at it, and the record is all of them. -->
-    <div v-if="records.length" class="detail">
-      <div class="detail-name" :title="selectedName">{{ selectedName }}</div>
-
-      <details v-for="table in records" :key="table.name" class="table-block" open>
-        <summary>
-          <span class="table-name">{{ table.name }}</span>
-          <span class="table-count">{{ table.rows.length }}</span>
-        </summary>
-
-        <div v-for="(row, rowIndex) in table.rows" :key="rowIndex" class="row-block">
-          <div v-for="column in table.columns" :key="column.name" class="field">
-            <span class="label" :title="column.type">
-              {{ column.name }}
-              <span class="type">{{ column.type }}</span>
-            </span>
-
-            <input
-              v-if="editing.key === `${table.name}.${rowIndex}.${column.name}`"
-              v-model="draft"
-              class="edit-input"
-              @keyup.enter="commitEdit(table, row, rowIndex, column.name)"
-              @keyup.esc="editing.key = ''"
-              @blur="commitEdit(table, row, rowIndex, column.name)"
-            />
-            <span
-              v-else
-              class="value"
-              :class="{
-                editable: isEditable(table, row, column.name),
-                long: isLong(row, column.name),
-              }"
-              :title="fullValue(row.values[column.name])"
-              @click="isEditable(table, row, column.name) && startEdit(table.name, rowIndex, column.name, row)"
-              @contextmenu.prevent="openValueMenu($event, row.values[column.name])"
-            >{{ shortValue(row.values[column.name]) }}<span v-if="isLong(row, column.name)" class="length"> ({{ lengthOf(row, column.name) }} chars)</span></span>
-          </div>
-        </div>
-      </details>
-
-      <div v-if="!canEdit" class="hint">Editing records is disabled on this deployment.</div>
-    </div>
-
     <div
       v-if="menu.show"
       class="ctx"
       :style="{ left: menu.x + 'px', top: menu.y + 'px' }"
     >
-      <template v-if="menu.kind === 'value'">
-        <div class="ctx-item" @click="copyValue">Copy value</div>
-      </template>
-      <template v-else-if="menu.kind === 'blank'">
+      <template v-if="menu.kind === 'blank'">
         <div class="ctx-item" @click="pickFiles">Import files…</div>
       </template>
       <template v-else-if="menu.kind === 'file'">
@@ -114,19 +67,17 @@
 
     <div v-if="flash" class="hint ok">{{ flash }}</div>
     <div v-if="error" class="hint error">{{ error }}</div>
-    <div v-if="saveError" class="hint error">{{ saveError }}</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, reactive, ref } from 'vue'
-import { fileApi, projectApi, type FileEntry, type RecordRow, type RecordTable } from '@/services/api'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { fileApi, projectApi, type FileEntry } from '@/services/api'
+import { selectedFile, selectFile } from '@/stores/fileSelection'
 
 defineEmits<{ open: [id: number, name: string] }>()
 
 const PAGE = 50
-const SHORT_LIMIT = 200
-const LONG_HINT = 10 * 1024
 
 const files = ref<FileEntry[]>([])
 const query = ref('')
@@ -135,15 +86,9 @@ const hasMore = ref(false)
 const error = ref('')
 /** A short confirmation after a file is placed; the tree is in another activity. */
 const flash = ref('')
-const saveError = ref('')
 
-const selectedId = ref<number | null>(null)
-const selectedName = ref('')
-const records = ref<RecordTable[]>([])
-const canEdit = ref(true)
-
-const editing = reactive({ key: '' })
-const draft = ref('')
+/** Selection lives in a store: the list is here, the record is in the page. */
+const selectedId = computed(() => selectedFile.value?.id ?? null)
 
 const projects = ref<{ name: string }[]>([])
 const submenu = reactive({ open: false, loading: false })
@@ -157,43 +102,7 @@ const menu = reactive({
   value: '' as string,
 })
 
-/** Columns a correction must never rewrite: identity, size and what was imported. */
-const PROTECTED = new Set(['id', 'size', 'checksum', 'original_path'])
-
-function rowId(row: RecordRow): number | null {
-  const value = row.values['id']
-  return typeof value === 'number' ? value : null
-}
-
-function isEditable(table: RecordTable, row: RecordRow, column: string): boolean {
-  if (!canEdit.value) return false
-  if (table.name === 'binaries' && PROTECTED.has(column)) return false
-  return rowId(row) !== null
-}
-
 /** The daemon cuts long cells and sends the real length beside the prefix. */
-function lengthOf(row: RecordRow, column: string): number {
-  const reported = row.lengths?.[column]
-  if (typeof reported === 'number') return reported
-  const value = row.values[column]
-  if (value == null) return 0
-  return typeof value === 'string' ? value.length : JSON.stringify(value).length
-}
-
-function isLong(row: RecordRow, column: string): boolean {
-  return lengthOf(row, column) > LONG_HINT
-}
-
-function fullValue(value: unknown): string {
-  if (value == null) return ''
-  return typeof value === 'string' ? value : JSON.stringify(value)
-}
-
-function shortValue(value: unknown): string {
-  const text = fullValue(value).replace(/\s+/g, ' ')
-  return text.length > SHORT_LIMIT ? `${text.slice(0, SHORT_LIMIT)}…` : (text || '—')
-}
-
 /**
  * Attaching a file to a project, without dragging.
  *
@@ -315,47 +224,9 @@ function onSearch() {
   }, 250)
 }
 
-async function select(file: FileEntry) {
-  selectedId.value = file.id
-  selectedName.value = file.name
-  editing.key = ''
-  saveError.value = ''
-  records.value = []
-  try {
-    const { data } = await fileApi.records(file.id)
-    const payload = (data.records ?? {}) as { tables?: RecordTable[] }
-    records.value = payload.tables ?? []
-    canEdit.value = data.canEdit !== false
-  } catch (e: any) {
-    saveError.value = e?.response?.data?.error || 'Could not read this record.'
-  }
-}
-
-function startEdit(table: string, rowIndex: number, column: string, row: RecordRow) {
-  editing.key = `${table}.${rowIndex}.${column}`
-  draft.value = row.values[column] == null ? '' : String(row.values[column])
-}
-
-async function commitEdit(
-  table: RecordTable,
-  row: RecordRow,
-  rowIndex: number,
-  column: string,
-) {
-  const key = `${table.name}.${rowIndex}.${column}`
-  if (editing.key !== key) return
-  const value = draft.value
-  editing.key = ''
-  if (value === String(row.values[column] ?? '')) return
-  const id = rowId(row)
-  if (id === null) return
-  try {
-    await fileApi.updateRecord(table.name, id, column, value)
-    row.values[column] = value
-    saveError.value = ''
-  } catch (e: any) {
-    saveError.value = e?.response?.data?.error || 'Could not save that change.'
-  }
+/** The page shows the record; the sidebar only says which file it is. */
+function select(file: FileEntry) {
+  selectFile({ id: file.id, name: file.name })
 }
 
 function openFileMenu(ev: MouseEvent, file: FileEntry) {
@@ -366,33 +237,8 @@ function openFileMenu(ev: MouseEvent, file: FileEntry) {
   menu.file = file
 }
 
-function openValueMenu(ev: MouseEvent, value: unknown) {
-  menu.show = true
-  menu.kind = 'value'
-  menu.x = ev.clientX
-  menu.y = ev.clientY
-  menu.value = fullValue(value)
-}
-
 function closeMenu() {
   menu.show = false
-}
-
-async function copyValue() {
-  menu.show = false
-  const text = menu.value
-  try {
-    await navigator.clipboard.writeText(text)
-  } catch {
-    const host = document.createElement('textarea')
-    host.value = text
-    host.style.position = 'fixed'
-    host.style.opacity = '0'
-    document.body.appendChild(host)
-    host.select()
-    document.execCommand('copy')
-    host.remove()
-  }
 }
 
 async function remove() {
@@ -404,8 +250,8 @@ async function remove() {
     await fileApi.delete([file.id])
     files.value = files.value.filter(f => f.id !== file.id)
     if (selectedId.value === file.id) {
-      selectedId.value = null
-      records.value = []
+      selectFile({ id: -1, name: '' })
+      selectedFile.value = null
     }
   } catch {
     error.value = 'Delete failed.'
