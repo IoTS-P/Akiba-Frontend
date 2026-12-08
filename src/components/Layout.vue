@@ -384,17 +384,27 @@ function onTabDrop(ev: DragEvent, t: { key: string }) {
   ev.stopPropagation()
 }
 
-/** A first visit opens its tab; a later visit leaves the editor where the reader put it. */
+/**
+ * A first visit opens its tab; a later visit leaves the editor where the reader put it.
+ *
+ * This runs during setup, before `activeKey` exists, so it must not touch it — reading a
+ * `const` declared further down threw and took the whole shell with it.
+ */
 function landOn(path: string) {
-  if (rememberActivity(path)) {
-    activeKey.value = 'view'
-    activePage.value = basePathOf(path)
-  }
+  if (rememberActivity(path)) activePage.value = basePathOf(path)
 }
 
-landOn(route.path)
+try {
+  landOn(route.path)
+} catch {
+  // A first-visit bookkeeping failure must not stop the shell from rendering; the tab
+  // appears the next time the reader switches activity.
+}
 
-watch(() => route.path, landOn)
+watch(() => route.path, (path) => {
+  landOn(path)
+  activeKey.value = 'view'
+})
 
 function isActive(path: string): boolean {
   return path === '/' ? route.path === '/' : route.path.startsWith(path)
