@@ -441,7 +441,8 @@ async function commitDraft() {
       await projectApi.create(name)
       await loadProjects()
     } else {
-      await projectApi.createFolder(project, '/', name)
+      // The project root is the empty path: Ghidra folders have no root record.
+      await projectApi.createFolder(project, '', name)
       await reload(project)
     }
   } catch (e: any) {
