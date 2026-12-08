@@ -299,8 +299,21 @@ function onProjectEntryDeleted(e: Event) {
   }
 }
 
+/** A program that moves takes its open workspace with it; the scope holds the old path. */
+function onProgramMoved(e: Event) {
+  const detail = (e as CustomEvent).detail as
+    | { fromProject?: string; fromPath?: string; toProject?: string; toPath?: string }
+    | undefined
+  const scope = programScope.value
+  if (!detail?.fromPath || !detail.toPath || !scope || scope.kind !== 'program') return
+  if (scope.project !== detail.fromProject || scope.program !== detail.fromPath) return
+  programScope.value = { kind: 'program', project: detail.toProject ?? scope.project, program: detail.toPath }
+}
+
 onMounted(() => window.addEventListener('akiba:project-entry-deleted', onProjectEntryDeleted))
+onMounted(() => window.addEventListener('akiba:program-moved', onProgramMoved))
 onUnmounted(() => window.removeEventListener('akiba:project-entry-deleted', onProjectEntryDeleted))
+onUnmounted(() => window.removeEventListener('akiba:program-moved', onProgramMoved))
 
 /** A file belongs to whichever workspace it was opened from. */
 function openAnyFile(path: string) {

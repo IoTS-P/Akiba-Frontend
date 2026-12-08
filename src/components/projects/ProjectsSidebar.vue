@@ -198,7 +198,57 @@ function explainFailure(message: string, project: string): string {
   return message
 }
 
+/** The payload [TreeRow] puts on a program drag; absent for files dragged from the OS. */
+const PROGRAM_MIME = 'application/x-akiba-program'
+
+function draggedProgram(ev: DragEvent): { project: string; path: string } | null {
+  const raw = ev.dataTransfer?.getData(PROGRAM_MIME)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as { project?: string; path?: string }
+    return parsed.project && parsed.path ? { project: parsed.project, path: parsed.path } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A program dropped on a folder moves there; a file dropped there is imported.
+ *
+ * The two share a gesture but not a meaning, and the drag says which it is: nothing that
+ * comes from outside the browser can carry the program type.
+ */
+async function moveProgram(from: { project: string; path: string }, project: string, folder: string) {
+  error.value = ''
+  try {
+    if (from.project === project) {
+      await projectApi.moveEntry(project, from.path, folder)
+    } else {
+      await projectApi.transferEntry(project, {
+        fromProject: from.project,
+        path: from.path,
+        targetFolder: folder,
+        move: true,
+      } as any)
+    }
+    // Anything showing this program's workspace follows it to its new place.
+    const leaf = from.path.split('/').pop() ?? from.path
+    const toPath = folder ? `${folder}/${leaf}` : leaf
+    window.dispatchEvent(new CustomEvent('akiba:program-moved', {
+      detail: { fromProject: from.project, fromPath: from.path, toProject: project, toPath },
+    }))
+    await onChanged(from.project, project)
+  } catch (e: any) {
+    error.value = explainFailure(e?.response?.data?.error || 'Move failed.', project)
+  }
+}
+
 async function importInto(project: string, folder: string, ev: DragEvent) {
+  const moved = draggedProgram(ev)
+  if (moved) {
+    await moveProgram(moved, project, folder)
+    return
+  }
   const files = [...(ev.dataTransfer?.files ?? [])]
   if (!files.length) return
   error.value = ''

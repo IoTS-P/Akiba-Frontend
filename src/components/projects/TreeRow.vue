@@ -4,8 +4,10 @@
       class="row"
       :class="{ folder: entry.folder }"
       :style="{ paddingLeft: (depth * 12 + 16) + 'px' }"
+      :draggable="!entry.folder"
       @click="activate"
-      @dragover.prevent
+      @dragstart="onDragStart"
+      @dragover.prevent="onDragOver"
       @drop.prevent="onDrop"
       @contextmenu.prevent="menu = true"
     >
@@ -106,8 +108,27 @@ function openWs() {
   emit('open-workspace', { project: props.project, program: props.entry.path })
 }
 
+/** Identifies a program dragged inside the tree; an OS file drag never carries it. */
+const PROGRAM_MIME = 'application/x-akiba-program'
+
+function onDragStart(ev: DragEvent) {
+  if (props.entry.folder) return
+  ev.dataTransfer?.setData(PROGRAM_MIME, JSON.stringify({ project: props.project, path: props.entry.path }))
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'
+}
+
+function onDragOver(ev: DragEvent) {
+  if (ev.dataTransfer?.types.includes(PROGRAM_MIME)) ev.dataTransfer.dropEffect = 'move'
+}
+
 function onDrop(ev: DragEvent) {
-  emit('drop-import', { folder: props.entry.folder ? props.entry.path : '', event: ev })
+  // A drop lands where the row is: a folder takes it inside, a program takes it beside
+  // itself — never at the root of a project the file already lives in.
+  const cut = props.entry.path.lastIndexOf('/')
+  const folder = props.entry.folder
+    ? props.entry.path
+    : cut >= 0 ? props.entry.path.slice(0, cut) : ''
+  emit('drop-import', { folder, event: ev })
 }
 
 function humanSize(bytes: number): string {
