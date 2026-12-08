@@ -107,7 +107,7 @@
           v-for="t in pageTabs"
           :key="t.key"
           class="tab tab-page"
-          :class="{ active: activeKey === 'view' && activePageKey === t.key }"
+          :class="{ active: activeKey === 'view' && activePage === t.key }"
           :title="t.title"
           @click="openPage(t)"
           @dragenter="onTabDragEnter(t)"
@@ -163,7 +163,8 @@
       </div>
 
       <div v-show="activeKey === 'view'" class="content">
-        <router-view />
+        <!-- The tab decides what is on screen; the route only says which sidebar shows. -->
+        <component :is="currentPage" />
       </div>
 
       <div v-if="activeRecord" class="file-body">
@@ -207,11 +208,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useInstanceStore } from '@/stores/instance'
 import { parkBinary } from '@/stores/pendingImport'
+import { setActiveSession, requestNewSession } from '@/stores/agentSession'
 import SystemStatus from '@/components/SystemStatus.vue'
 import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
 import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
@@ -268,6 +270,24 @@ const filteredViews = computed(() => {
   return q ? allViews.value.filter(v => v.title.toLowerCase().includes(q)) : allViews.value
 })
 
+/** Each activity's page, loaded the first time its tab is shown. */
+const pages = {
+  '/': defineAsyncComponent(() => import('@/views/Dashboard.vue')),
+  '/agent': defineAsyncComponent(() => import('@/views/Agent.vue')),
+  '/files': defineAsyncComponent(() => import('@/views/Files.vue')),
+  '/projects': defineAsyncComponent(() => import('@/views/Projects.vue')),
+  '/scripts': defineAsyncComponent(() => import('@/views/Scripts.vue')),
+  '/skills': defineAsyncComponent(() => import('@/views/Skills.vue')),
+  '/modules': defineAsyncComponent(() => import('@/views/Modules.vue')),
+  '/instances': defineAsyncComponent(() => import('@/views/Instances.vue')),
+  '/settings': defineAsyncComponent(() => import('@/views/Settings.vue')),
+}
+
+/** What the editor is showing, which is a tab — not necessarily the activity. */
+const activePage = ref<string>('/')
+
+const currentPage = computed(() => pages[activePage.value as keyof typeof pages] ?? pages['/'])
+
 /** Name of the activity a route belongs to: '/projects/x' → '/projects'. */
 function basePathOf(path: string): string {
   const segment = path.split('/').filter(Boolean)[0]
@@ -290,10 +310,12 @@ function titleOf(path: string): string {
 const pageTabs = ref<{ key: string; title: string }[]>([])
 const activePageKey = computed(() => basePathOf(route.path))
 
-function rememberActivity(path: string) {
+/** @return true when this activity had no tab yet. */
+function rememberActivity(path: string): boolean {
   const base = basePathOf(path)
-  if (pageTabs.value.some(t => t.key === base)) return
+  if (pageTabs.value.some(t => t.key === base)) return false
   pageTabs.value.push({ key: base, title: titleOf(base) })
+  return true
 }
 
 /**
@@ -303,18 +325,24 @@ function rememberActivity(path: string) {
 function closePageTab(t: { key: string }) {
   const index = pageTabs.value.findIndex(x => x.key === t.key)
   if (index < 0) return
-  const wasActive = activePageKey.value === t.key
+  const wasActive = activePage.value === t.key
   pageTabs.value.splice(index, 1)
   if (!wasActive) return
   const next = pageTabs.value[Math.min(index, pageTabs.value.length - 1)]
   activeKey.value = 'view'
-  go(next ? next.key : '/')
+  activePage.value = next ? next.key : '/'
 }
 
-/** A page tab is a route: clicking it goes there, and the sidebar follows. */
+/**
+ * A tab shows its page and does not move the sidebar.
+ *
+ * That is the whole point of keeping one tab per activity: the sidebar can stay on Files
+ * while the editor shows Projects, which is the only way a file can be dragged into a
+ * project tree.
+ */
 function openPage(t: { key: string }) {
   activeKey.value = 'view'
-  if (activePageKey.value !== t.key) go(t.key)
+  activePage.value = t.key
 }
 
 /**
@@ -356,15 +384,17 @@ function onTabDrop(ev: DragEvent, t: { key: string }) {
   ev.stopPropagation()
 }
 
-rememberActivity(route.path)
-
-watch(
-  () => route.path,
-  (path) => {
-    rememberActivity(path)
+/** A first visit opens its tab; a later visit leaves the editor where the reader put it. */
+function landOn(path: string) {
+  if (rememberActivity(path)) {
     activeKey.value = 'view'
-  },
-)
+    activePage.value = basePathOf(path)
+  }
+}
+
+landOn(route.path)
+
+watch(() => route.path, landOn)
 
 function isActive(path: string): boolean {
   return path === '/' ? route.path === '/' : route.path.startsWith(path)
@@ -881,8 +911,28 @@ async function closeTab(tab: FileTab) {
 const workspaceSessionId = ref<string | null>(null)
 
 function openConversation(id: string) {
+  // The shell owns the choice; the route only says which sidebar is showing.
+  setActiveSession(id)
   router.push({ path: '/agent', query: { sessionId: id } })
 }
+
+// A deep link arrives as a query parameter; from then on the store is the truth.
+watch(
+  () => route.query.sessionId,
+  (id) => {
+    if (typeof id === 'string' && id) setActiveSession(id)
+  },
+  { immediate: true },
+)
+
+// The sidebar's + button asks for the dialog the same way.
+watch(
+  () => route.query.new,
+  (v) => {
+    if (v === '1') requestNewSession()
+  },
+  { immediate: true },
+)
 
 function openWorkspace(id: string) {
   workspaceSessionId.value = id

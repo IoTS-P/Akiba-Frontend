@@ -23,7 +23,9 @@
           class="row"
           :class="{ selected: selectedFile?.id === f.id }"
           :title="f.name"
+          draggable="true"
           @click="select(f)"
+          @dragstart="onDragStart($event, f)"
         >
           <span class="id">{{ f.id }}</span>
           <span class="divider"></span>
@@ -58,6 +60,16 @@ const hasMore = ref(false)
 
 function select(file: FileEntry) {
   selectFile({ id: file.id, name: file.name })
+}
+
+/**
+ * A row here is a binary that already has an id, so it can be dropped on a project tree.
+ * That tree lives in the sidebar, which is why the editor and the sidebar are allowed to
+ * show different activities.
+ */
+function onDragStart(ev: DragEvent, file: FileEntry) {
+  ev.dataTransfer?.setData('application/x-akiba-binary', JSON.stringify({ id: file.id, name: file.name }))
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy'
 }
 
 async function load(offset = 0) {

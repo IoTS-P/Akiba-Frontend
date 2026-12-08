@@ -554,7 +554,6 @@
 
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
-import { useRoute } from 'vue-router'
 import { agentApi, llmConfigApi, projectApi } from '@/services/api'
 import type { AgentSession, AgentMessage, SubAgentSummary, SessionProgramRef } from '@/types'
 import type { StoredKeyEntry } from '@/services/api'
@@ -562,11 +561,16 @@ import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
 import ConversationPanel from '@/components/agent/ConversationPanel.vue'
 import NewSessionModal from '@/components/agent/NewSessionModal.vue'
 import { formatTime, formatBytes, formatDuration, shortId } from '@/utils/agentFormat'
+import {
+  activeSessionId as sessionStoreActiveId,
+  newSessionRequested,
+  clearNewSessionRequest,
+} from '@/stores/agentSession'
 
 const sessions = ref<AgentSession[]>([])
 const messages = ref<AgentMessage[]>([])
-const route = useRoute()
-const activeSessionId = ref<string | null>(null)
+/** Shared with the shell: what is on screen is state, not a query parameter. */
+const activeSessionId = sessionStoreActiveId
 
 /**
  * Wake segment selector state.
@@ -821,9 +825,8 @@ onMounted(async () => {
   startListPolling()
   void refreshAllStatuses()
 
-  // Check URL params for a pre-selected session (e.g. from workflow detail)
-  const params = new URLSearchParams(window.location.hash.split('?')[1] || window.location.search)
-  const presetSession = params.get('sessionId')
+  // A conversation the shell already chose — a deep link, or a click in the sidebar.
+  const presetSession = sessionStoreActiveId.value
 
   if (presetSession) {
     // Find it in either the top-level list or the transient map
@@ -1628,23 +1631,18 @@ async function onProgramChange(event: Event) {
  * The sidebar (and any deep link) selects a conversation through the route, so the view
  * follows it instead of owning the choice alone.
  */
-// The sidebar's + button opens the modal through the route, the same way it selects.
 watch(
-  () => route.query.new,
+  newSessionRequested,
   (v) => {
-    if (v === '1') showNewModal.value = true
+    if (v) showNewModal.value = true
   },
   { immediate: true },
 )
 
-watch(
-  () => route.query.sessionId,
-  (id) => {
-    if (typeof id === 'string' && id && id !== activeSessionId.value) {
-      void selectSession(id)
-    }
-  },
-)
+// Closing the dialog answers the request; a flag left set would reopen it.
+watch(showNewModal, (open) => {
+  if (!open) clearNewSessionRequest()
+})
 
 async function selectSession(id: string) {
   activeSessionId.value = id
