@@ -67,7 +67,8 @@ import FileRecordPanel from '@/components/files/FileRecordPanel.vue'
 import { fileApi, type FileEntry } from '@/services/api'
 import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
 import { begin, finish } from '@/stores/notices'
-import { carriesFiles, importFiles } from '@/services/fileImport'
+import { importFiles } from '@/services/fileImport'
+import { useFileDrop } from '@/composables/useFileDrop'
 
 const PAGE = 50
 
@@ -111,31 +112,13 @@ const query = ref('')
 const loading = ref(false)
 const hasMore = ref(false)
 
-const dragging = ref(false)
-
-/**
- * Files arrive here by being dropped from the desktop. Rows dragged inside the app
- * carry their own type instead, so they never reach this path.
- */
-function onDragOver(ev: DragEvent) {
-  if (!carriesFiles(ev)) return
-  dragging.value = true
-  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
-}
-
-function onDragLeave(ev: DragEvent) {
-  // Moving over a child element fires dragleave too; only a real exit clears the hint.
-  if (ev.currentTarget === ev.target) dragging.value = false
-}
-
-async function onDropFiles(ev: DragEvent) {
-  dragging.value = false
-  if (!carriesFiles(ev)) return
-  const picked = Array.from(ev.dataTransfer?.files ?? [])
+// Files arrive here by being dropped from the desktop; rows dragged inside the app
+// carry their own type, so the composable ignores them.
+const { dragging, onDragOver, onDragLeave, onDrop: onDropFiles } = useFileDrop(async (picked) => {
   // The notice bar reports the outcome; this pane only has to reload.
   await importFiles(picked)
   await load(0)
-}
+})
 
 function select(file: FileEntry) {
   selectFile({ id: file.id, name: file.name })

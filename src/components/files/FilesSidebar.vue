@@ -82,7 +82,8 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { fileApi, projectApi, type FileEntry } from '@/services/api'
 import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
 import { begin, finish } from '@/stores/notices'
-import { carriesFiles, importFiles } from '@/services/fileImport'
+import { importFiles } from '@/services/fileImport'
+import { useFileDrop } from '@/composables/useFileDrop'
 
 defineEmits<{ open: [id: number, name: string] }>()
 
@@ -190,28 +191,12 @@ function pickFiles() {
   input.click()
 }
 
-const dragging = ref(false)
-
 /** The sidebar is a drop target too: a file may be dropped on the list, not only picked. */
-function onDragOver(ev: DragEvent) {
-  if (!carriesFiles(ev)) return
-  dragging.value = true
-  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
-}
-
-function onDragLeave(ev: DragEvent) {
-  // Crossing a child row fires dragleave as well; only a real exit clears the hint.
-  if (ev.currentTarget === ev.target) dragging.value = false
-}
-
-async function onDropFiles(ev: DragEvent) {
-  dragging.value = false
-  if (!carriesFiles(ev)) return
-  const picked = Array.from(ev.dataTransfer?.files ?? [])
+const { dragging, onDragOver, onDragLeave, onDrop: onDropFiles } = useFileDrop(async (picked) => {
   const message = await importFiles(picked)
   if (message) error.value = message
   else await load(0)
-}
+})
 
 async function load(offset = 0) {
   loading.value = true

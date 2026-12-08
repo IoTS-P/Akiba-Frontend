@@ -8,7 +8,7 @@
       class="tree"
       @contextmenu.self.prevent="blankMenu($event)"
       @dragover.prevent="dragOver = true"
-      @dragleave="dragOver = false"
+      @dragleave="onTreeLeave"
       @drop.prevent="dropOnEmpty"
       :class="{ 'drop-target': dragOver }"
     >
@@ -523,13 +523,36 @@ function closeMenu() {
   ctx.show = false
 }
 
+/**
+ * Leaving the tree for one of its own rows fires dragleave as well, so the guard
+ * keeps the highlight while the pointer is still inside; everything else clears it.
+ */
+function onTreeLeave(ev: DragEvent) {
+  if (ev.currentTarget === ev.target) dragOver.value = false
+}
+
+/**
+ * A drop can land on a row, on another pane or outside the window entirely, and
+ * none of those reach this component's own handlers. Watched at the document
+ * level so the highlight cannot outlive the drag.
+ */
+function clearDragHighlight() {
+  dragOver.value = false
+}
+
 onMounted(() => {
   void loadProjects()
   // A menu that survives a click elsewhere stops being a menu and becomes a panel.
   window.addEventListener('click', closeMenu)
+  window.addEventListener('drop', clearDragHighlight, true)
+  window.addEventListener('dragend', clearDragHighlight, true)
 })
 
-onUnmounted(() => window.removeEventListener('click', closeMenu))
+onUnmounted(() => {
+  window.removeEventListener('click', closeMenu)
+  window.removeEventListener('drop', clearDragHighlight, true)
+  window.removeEventListener('dragend', clearDragHighlight, true)
+})
 void emit
 </script>
 
