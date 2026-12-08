@@ -89,10 +89,11 @@ async function load() {
   note.value = ''
   failed.value = false
   try {
-    const [describedResponse, formatResponse] = await Promise.all([
-      projectApi.describeProgram(props.project, props.program),
-      languageApi.formats(),
-    ])
+    // Asked one at a time: the server opens the Ghidra project for the first call, and
+    // a second request touching the same project at the same moment gets a refusal
+    // that says nothing about which call it was.
+    const describedResponse = await projectApi.describeProgram(props.project, props.program)
+    const formatResponse = await languageApi.formats()
     const described = describedResponse.data
     programId.value = described.programId
     format.value = described.format ?? ''
@@ -107,7 +108,7 @@ async function load() {
     await loadLanguages()
   } catch (e: any) {
     failed.value = true
-    note.value = e?.response?.data?.error || e?.message || 'Could not read this program.'
+    note.value = `Could not read this program — ${detail(e)}`
     console.error('[program bar] load failed', e)
   }
 }
@@ -137,7 +138,7 @@ async function loadLanguages() {
       : []
   if (!list.length) {
     failed.value = true
-    note.value = `The language list came back empty — the server sent ${describe(body)}`
+    note.value = `The language list came back empty — the server sent ${describeShape(body)}`
     return
   }
   const all: Language[] = list.map((l: any) => ({ id: String(l.id), compilerSpecs: l.compilerSpecs ?? [] }))
@@ -147,8 +148,15 @@ async function loadLanguages() {
   languages.value = own && !matching.some((l) => l.id === own.id) ? [own, ...matching] : matching
 }
 
+/** Status and server message, so a failed call names itself rather than the panel. */
+function detail(e: any): string {
+  const status = e?.response?.status
+  const message = e?.response?.data?.error || e?.response?.data?.message || e?.message || 'unknown error'
+  return status ? `${status} ${message}` : message
+}
+
 /** What actually arrived, short enough for the bar: one unexpected reply should say so. */
-function describe(body: unknown): string {
+function describeShape(body: unknown): string {
   try {
     const text = JSON.stringify(body) ?? String(body)
     return text.length > 160 ? `${text.slice(0, 160)}…` : text
