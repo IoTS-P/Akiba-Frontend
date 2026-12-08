@@ -201,6 +201,11 @@ async function remove() {
   if (!window.confirm(`Delete ${props.entry.name}? Its workspace will be deleted too.`)) return
   try {
     await projectApi.deleteEntry(props.project, props.entry.path)
+    // The workspace panel can be showing this program; nothing it polls would tell it
+    // the program is gone, so the delete says so directly.
+    window.dispatchEvent(new CustomEvent('akiba:project-entry-deleted', {
+      detail: { project: props.project, path: props.entry.path, folder: props.entry.folder },
+    }))
     emit('changed')
   } catch (e: any) {
     emit('error', e?.response?.data?.error || 'Delete failed.')

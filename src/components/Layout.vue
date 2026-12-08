@@ -62,7 +62,7 @@
           class="split-bottom"
           @open-file="openAnyFile"
           :style="{ flexBasis: splitPercent + '%' }"
-          @close="workspaceSessionId = null"
+          @close="closeWorkspacePanel"
         />
       </div>
       <div v-else class="sidebar-search">
@@ -182,7 +182,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useInstanceStore } from '@/stores/instance'
@@ -273,6 +273,35 @@ function openProgramWorkspace(scope: { project: string; program: string }) {
   programScope.value = { kind: 'program', project: scope.project, program: scope.program }
 }
 
+/**
+ * Closing the panel drops both kinds of scope. Clearing only the session one left a
+ * program workspace with no close button that did anything, because its visibility came
+ * from the other field.
+ */
+function closeWorkspacePanel() {
+  workspaceSessionId.value = null
+  programScope.value = null
+}
+
+/**
+ * A deleted program takes its workspace with it. The panel is not told about that by any
+ * request it makes, so the tree that deleted it says so, and a scope pointing into the
+ * deleted path is dropped rather than left showing a workspace that no longer exists.
+ */
+function onProjectEntryDeleted(e: Event) {
+  const detail = (e as CustomEvent).detail as { project?: string; path?: string } | undefined
+  const scope = programScope.value
+  if (!scope || !detail?.path || scope.kind !== 'program') return
+  if (detail.project && detail.project !== scope.project) return
+  const deleted = detail.path
+  if (deleted === scope.program || scope.program.startsWith(`${deleted}/`)) {
+    programScope.value = null
+  }
+}
+
+onMounted(() => window.addEventListener('akiba:project-entry-deleted', onProjectEntryDeleted))
+onUnmounted(() => window.removeEventListener('akiba:project-entry-deleted', onProjectEntryDeleted))
+
 /** A file belongs to whichever workspace it was opened from. */
 function openAnyFile(path: string) {
   void openInScope(programScope.value ?? sessionScope.value, path)
@@ -319,9 +348,13 @@ function startSplitDrag(e: PointerEvent) {
   const area = (e.currentTarget as HTMLElement).parentElement
   if (!area) return
   const rect = area.getBoundingClientRect()
+  const startY = e.clientY
+  const startPercent = splitPercent.value
   const move = (ev: PointerEvent) => {
-    const fromBottom = ((rect.bottom - ev.clientY) / rect.height) * 100
-    splitPercent.value = Math.min(85, Math.max(15, Math.round(fromBottom)))
+    // Move by how far the pointer moved, not to where it is: the boundary keeps its
+    // distance from the grab point, so the first pixel of drag does not teleport it.
+    const deltaPercent = ((startY - ev.clientY) / rect.height) * 100
+    splitPercent.value = Math.min(85, Math.max(15, Math.round(startPercent + deltaPercent)))
   }
   const up = () => {
     localStorage.setItem(SPLIT_KEY, String(splitPercent.value))
@@ -810,13 +843,16 @@ async function handleLogout() {
   min-height: 0;
 }
 
+/* The boundary must sit where the pointer left it. Two growing panels share the free
+   space after their bases, so a 10% drag moved the boundary by half that. */
 .split-top {
-  flex: 1 1 55%;
+  flex: 1 1 auto;
   min-height: 120px;
 }
 
 .split-bottom {
-  flex: 1 1 45%;
+  flex-grow: 0;
+  flex-shrink: 0;
   min-height: 120px;
 }
 
