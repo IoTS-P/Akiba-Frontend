@@ -16,8 +16,10 @@
         class="row"
         :class="{ selected: selectedId === f.id }"
         :title="f.name"
+        draggable="true"
         @click="select(f)"
         @dblclick="$emit('open', f.id, f.name)"
+        @dragstart="onDragStart($event, f)"
         @contextmenu.prevent="openFileMenu($event, f)"
       >
         <span class="id">{{ f.id }}</span>
@@ -162,6 +164,12 @@ function fullValue(value: unknown): string {
 function shortValue(value: unknown): string {
   const text = fullValue(value).replace(/\s+/g, ' ')
   return text.length > SHORT_LIMIT ? `${text.slice(0, SHORT_LIMIT)}…` : (text || '—')
+}
+
+/** A file is imported into a project by dragging its row there. */
+function onDragStart(ev: DragEvent, f: FileEntry) {
+  ev.dataTransfer?.setData('application/x-akiba-binary', JSON.stringify({ id: f.id, name: f.name }))
+  if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'copy'
 }
 
 /** The list's empty space is where importing lives; the page beside it stays empty. */

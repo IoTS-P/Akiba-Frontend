@@ -132,8 +132,13 @@ function onDragStart(ev: DragEvent) {
   if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move'
 }
 
+const BINARY_MIME = 'application/x-akiba-binary'
+
 function onDragOver(ev: DragEvent) {
-  if (ev.dataTransfer?.types.includes(PROGRAM_MIME)) ev.dataTransfer.dropEffect = 'move'
+  const types = ev.dataTransfer?.types
+  if (!types) return
+  if (types.includes(PROGRAM_MIME)) ev.dataTransfer!.dropEffect = 'move'
+  else if (types.includes(BINARY_MIME)) ev.dataTransfer!.dropEffect = 'copy'
 }
 
 function onDrop(ev: DragEvent) {

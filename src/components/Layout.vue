@@ -104,12 +104,18 @@
         <!-- The page itself is a tab: with files open, an activity icon was the only
              way back to it, which is not where anyone looks. -->
         <button
+          v-for="t in pageTabs"
+          :key="t.key"
           class="tab tab-page"
-          :class="{ active: activeKey === 'view' }"
-          :title="pageTabTitle"
-          @click="activeKey = 'view'"
+          :class="{ active: activeKey === 'view' && activePageKey === t.key }"
+          :title="t.title"
+          @click="openPage(t)"
+          @dragenter="onTabDragEnter(t)"
+          @dragover.prevent="onTabDragOver($event)"
+          @dragleave="onTabDragLeave"
+          @drop.prevent="onTabDrop($event, t)"
         >
-          <span class="tab-label">{{ pageTabTitle }}</span>
+          <span class="tab-label">{{ t.title }}</span>
         </button>
         <button
           v-for="t in fileTabs"
@@ -238,11 +244,77 @@ const filteredViews = computed(() => {
   return q ? allViews.value.filter(v => v.title.toLowerCase().includes(q)) : allViews.value
 })
 
-/** Name of the tab that belongs to the page itself. */
-const pageTabTitle = computed(() => {
-  const hit = allViews.value.find(v => (v.path === '/' ? route.path === '/' : route.path.startsWith(v.path)))
+/** Name of the activity a route belongs to: '/projects/x' → '/projects'. */
+function basePathOf(path: string): string {
+  const segment = path.split('/').filter(Boolean)[0]
+  return segment ? `/${segment}` : '/'
+}
+
+function titleOf(path: string): string {
+  const base = basePathOf(path)
+  const hit = allViews.value.find(v => (v.path === '/' ? base === '/' : base.startsWith(v.path)))
   return hit?.title ?? 'Page'
-})
+}
+
+/**
+ * One tab per activity that has been opened, kept until the page is reloaded.
+ *
+ * Switching activity used to reuse a single tab, so a page left behind was unreachable —
+ * and a drag from one activity's sidebar could never end in another activity's tree,
+ * because the target was replaced before the drag began.
+ */
+const pageTabs = ref<{ key: string; title: string }[]>([])
+const activePageKey = computed(() => basePathOf(route.path))
+
+function rememberActivity(path: string) {
+  const base = basePathOf(path)
+  if (pageTabs.value.some(t => t.key === base)) return
+  pageTabs.value.push({ key: base, title: titleOf(base) })
+}
+
+/** A page tab is a route: clicking it goes there, and the sidebar follows. */
+function openPage(t: { key: string }) {
+  activeKey.value = 'view'
+  if (activePageKey.value !== t.key) go(t.key)
+}
+
+/**
+ * Hovering a tab during a drag opens it, which is what makes "files → project tree"
+ * possible: the sidebar swaps under the pointer while the drag is still in hand.
+ */
+let tabHoverTimer: number | undefined
+
+function onTabDragEnter(t: { key: string }) {
+  window.clearTimeout(tabHoverTimer)
+  if (activePageKey.value === t.key) return
+  tabHoverTimer = window.setTimeout(() => openPage(t), 350)
+}
+
+function onTabDragOver(ev: DragEvent) {
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+}
+
+function onTabDragLeave() {
+  window.clearTimeout(tabHoverTimer)
+}
+
+function onTabDrop(ev: DragEvent, t: { key: string }) {
+  window.clearTimeout(tabHoverTimer)
+  openPage(t)
+  // The drop itself carries nothing: it only says "open this activity", and the row the
+  // reader meant to hit is one more gesture away.
+  ev.stopPropagation()
+}
+
+rememberActivity(route.path)
+
+watch(
+  () => route.path,
+  (path) => {
+    rememberActivity(path)
+    activeKey.value = 'view'
+  },
+)
 
 function isActive(path: string): boolean {
   return path === '/' ? route.path === '/' : route.path.startsWith(path)

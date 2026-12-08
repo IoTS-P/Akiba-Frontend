@@ -223,6 +223,43 @@ function explainFailure(message: string, project: string): string {
 
 /** The payload [TreeRow] puts on a program drag; absent for files dragged from the OS. */
 const PROGRAM_MIME = 'application/x-akiba-program'
+/** A row dragged out of the Files sidebar: a binary that already has an id. */
+const BINARY_MIME = 'application/x-akiba-binary'
+
+function draggedBinary(ev: DragEvent): { id: number; name: string } | null {
+  const raw = ev.dataTransfer?.getData(BINARY_MIME)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as { id?: number; name?: string }
+    return typeof parsed.id === 'number' ? { id: parsed.id, name: parsed.name ?? '' } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A binary from the file store, dropped where it should live.
+ *
+ * It is already imported — it has an id — so this only attaches it to the project folder
+ * instead of copying the bytes in again.
+ */
+async function attachBinary(binary: { id: number; name: string }, project: string, folder: string) {
+  error.value = ''
+  importing.value = new Set(importing.value).add(project)
+  try {
+    await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
+  } catch (e: any) {
+    error.value = explainFailure(
+      e?.response?.data?.error || `Could not attach ${binary.name} to ${project}.`,
+      project,
+    )
+  } finally {
+    const done = new Set(importing.value)
+    done.delete(project)
+    importing.value = done
+    await reload(project)
+  }
+}
 
 function draggedProgram(ev: DragEvent): { project: string; path: string } | null {
   const raw = ev.dataTransfer?.getData(PROGRAM_MIME)
@@ -270,6 +307,11 @@ async function importInto(project: string, folder: string, ev: DragEvent) {
   const moved = draggedProgram(ev)
   if (moved) {
     await moveProgram(moved, project, folder)
+    return
+  }
+  const binary = draggedBinary(ev)
+  if (binary) {
+    await attachBinary(binary, project, folder)
     return
   }
   const files = [...(ev.dataTransfer?.files ?? [])]
