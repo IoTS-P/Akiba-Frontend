@@ -1,6 +1,12 @@
 <template>
   <div class="files-page">
-    <section class="pane list-pane">
+    <section
+      class="pane list-pane"
+      :class="{ dropping: dragging }"
+      @dragover.prevent="onDragOver"
+      @dragleave="onDragLeave"
+      @drop.prevent="onDropFiles"
+    >
       <header class="pane-head">
         <input
           v-model="query"
@@ -11,9 +17,10 @@
         />
       </header>
 
-      <div v-if="loading && !files.length" class="hint">Loading…</div>
+      <div v-if="dragging" class="drop-hint">Drop to import</div>
+      <div v-else-if="loading && !files.length" class="hint">Loading…</div>
       <div v-else-if="!files.length" class="hint">
-        No files yet. Right-click the sidebar list to import, or drop a file on a project.
+        No files yet. Drop files here, right-click to import, or drop a file on a project.
       </div>
 
       <div class="rows">
@@ -60,6 +67,7 @@ import FileRecordPanel from '@/components/files/FileRecordPanel.vue'
 import { fileApi, type FileEntry } from '@/services/api'
 import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
 import { begin, finish } from '@/stores/notices'
+import { carriesFiles, importFiles } from '@/services/fileImport'
 
 const PAGE = 50
 
@@ -102,6 +110,32 @@ const files = ref<FileEntry[]>([])
 const query = ref('')
 const loading = ref(false)
 const hasMore = ref(false)
+
+const dragging = ref(false)
+
+/**
+ * Files arrive here by being dropped from the desktop. Rows dragged inside the app
+ * carry their own type instead, so they never reach this path.
+ */
+function onDragOver(ev: DragEvent) {
+  if (!carriesFiles(ev)) return
+  dragging.value = true
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+}
+
+function onDragLeave(ev: DragEvent) {
+  // Moving over a child element fires dragleave too; only a real exit clears the hint.
+  if (ev.currentTarget === ev.target) dragging.value = false
+}
+
+async function onDropFiles(ev: DragEvent) {
+  dragging.value = false
+  if (!carriesFiles(ev)) return
+  const picked = Array.from(ev.dataTransfer?.files ?? [])
+  // The notice bar reports the outcome; this pane only has to reload.
+  await importFiles(picked)
+  await load(0)
+}
 
 function select(file: FileEntry) {
   selectFile({ id: file.id, name: file.name })
@@ -160,6 +194,20 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 </script>
 
 <style scoped>
+.drop-hint {
+  margin: 12px;
+  padding: 18px;
+  border: 1px dashed var(--vscode-focusBorder, #7fb0ff);
+  border-radius: 6px;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+  text-align: center;
+}
+
+.list-pane.dropping {
+  outline: 1px dashed var(--vscode-focusBorder, #7fb0ff);
+  outline-offset: -4px;
+}
+
 .files-page {
   display: flex;
   height: 100%;

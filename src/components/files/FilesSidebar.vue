@@ -1,13 +1,20 @@
 <template>
-  <div class="files-sidebar">
+  <div
+    class="files-sidebar"
+    :class="{ dropping: dragging }"
+    @dragover.prevent="onDragOver"
+    @dragleave="onDragLeave"
+    @drop.prevent="onDropFiles"
+  >
     <div class="search-row">
       <input v-model="query" type="search" placeholder="Search files…" aria-label="Search files" @input="onSearch" />
     </div>
 
     <div class="list" @contextmenu.self.prevent="openBlankMenu($event)">
-      <div v-if="loading && !files.length" class="hint">Loading…</div>
+      <div v-if="dragging" class="hint drop-hint">Drop to import</div>
+      <div v-else-if="loading && !files.length" class="hint">Loading…</div>
       <div v-else-if="!files.length" class="hint">
-        No files yet. Right-click here to import, or drop a file on a project.
+        No files yet. Drop files here or right-click to import.
       </div>
 
       <div
@@ -75,6 +82,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { fileApi, projectApi, type FileEntry } from '@/services/api'
 import { selectedFile, selectFile, filesVersion, markFilesChanged } from '@/stores/fileSelection'
 import { begin, finish } from '@/stores/notices'
+import { carriesFiles, importFiles } from '@/services/fileImport'
 
 defineEmits<{ open: [id: number, name: string] }>()
 
@@ -174,27 +182,35 @@ function pickFiles() {
     if (!picked.length) return
     error.value = ''
     loading.value = true
-    const notice = begin(
-      picked.length === 1 ? `Importing ${picked[0].name}` : `Importing ${picked.length} files`,
-    )
-    try {
-      for (const file of picked) {
-        const form = new FormData()
-        form.append('files', file, file.name)
-        await fileApi.import(form)
-      }
-      await load(0)
-      markFilesChanged()
-      finish(notice, 'ok', picked.length === 1 ? `${picked[0].name} imported` : `${picked.length} files imported`)
-    } catch (e: any) {
-      const message = e?.response?.data?.error || 'Import failed.'
-      error.value = message
-      finish(notice, 'error', message)
-    } finally {
-      loading.value = false
-    }
+    const message = await importFiles(picked)
+    if (message) error.value = message
+    else await load(0)
+    loading.value = false
   }
   input.click()
+}
+
+const dragging = ref(false)
+
+/** The sidebar is a drop target too: a file may be dropped on the list, not only picked. */
+function onDragOver(ev: DragEvent) {
+  if (!carriesFiles(ev)) return
+  dragging.value = true
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+}
+
+function onDragLeave(ev: DragEvent) {
+  // Crossing a child row fires dragleave as well; only a real exit clears the hint.
+  if (ev.currentTarget === ev.target) dragging.value = false
+}
+
+async function onDropFiles(ev: DragEvent) {
+  dragging.value = false
+  if (!carriesFiles(ev)) return
+  const picked = Array.from(ev.dataTransfer?.files ?? [])
+  const message = await importFiles(picked)
+  if (message) error.value = message
+  else await load(0)
 }
 
 async function load(offset = 0) {
@@ -281,6 +297,19 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
 </script>
 
 <style scoped>
+.drop-hint {
+  margin: 8px;
+  padding: 12px;
+  border: 1px dashed var(--vscode-focusBorder, #7fb0ff);
+  border-radius: 6px;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+}
+
+.files-sidebar.dropping {
+  outline: 1px dashed var(--vscode-focusBorder, #7fb0ff);
+  outline-offset: -4px;
+}
+
 .files-sidebar {
   display: flex;
   flex-direction: column;
