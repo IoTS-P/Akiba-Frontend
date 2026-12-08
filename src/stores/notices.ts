@@ -7,7 +7,7 @@ import { computed, ref } from 'vue'
  * another activity entirely. Without a place to look, the only evidence is a green line
  * that disappears after three seconds.
  */
-export type NoticeKind = 'progress' | 'ok' | 'error'
+export type NoticeKind = 'progress' | 'ok' | 'error' | 'action'
 
 export interface Notice {
   id: number
@@ -15,6 +15,11 @@ export interface Notice {
   text: string
   /** Epoch milliseconds, for the timestamp shown in the expanded list. */
   at: number
+  /**
+   * Conversation this notice belongs to, when opening it is the way to act on it.
+   * A question from an agent is only useful if the bar can take you there.
+   */
+  sessionId?: string
 }
 
 /** Newest first. Bounded: a long session should not accumulate forever. */
@@ -45,6 +50,23 @@ export function finish(id: number, kind: 'ok' | 'error', text?: string) {
   existing.kind = kind
   if (text) existing.text = text
   existing.at = Date.now()
+}
+
+/**
+ * Something is waiting for the user — a confirmation, a choice.
+ *
+ * It stays until [settle] runs, because the point is that it is still pending: the user
+ * may be looking at another activity entirely when the agent asks.
+ */
+export function askAttention(text: string, sessionId: string): number {
+  const id = nextId++
+  push({ id, kind: 'action', text, at: Date.now(), sessionId })
+  return id
+}
+
+/** Removes a pending question once it has been answered or withdrawn. */
+export function settle(id: number) {
+  notices.value = notices.value.filter(n => n.id !== id)
 }
 
 /** For work that needs no start: a failure or a fact worth remembering. */

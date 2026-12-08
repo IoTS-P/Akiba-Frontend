@@ -29,6 +29,17 @@
       </select>
     </div>
 
+    <div v-if="format === 'Raw Binary'" class="row">
+      <span class="label">base</span>
+      <input
+        v-model="baseAddress"
+        :disabled="busy"
+        class="base-input"
+        placeholder="0x08000000"
+        title="A raw image has no header, so Ghidra needs the address it is loaded at."
+      />
+    </div>
+
     <button class="go" :disabled="busy || !changed" @click="reimport">
       {{ busy ? 'Re-importing…' : 'Re-import' }}
     </button>
@@ -62,6 +73,7 @@ const programId = ref<string | null>(null)
 const languageId = ref('')
 const compilerSpecId = ref('')
 const format = ref('')
+const baseAddress = ref('')
 const formats = ref<string[]>([])
 /** The whole catalogue: 177 languages, grouped by processor in the dropdown. */
 const all = ref<Language[]>([])
@@ -97,7 +109,8 @@ const changed = computed(
   () =>
     languageId.value !== loaded.value.languageId ||
     compilerSpecId.value !== loaded.value.compilerSpecId ||
-    format.value !== loaded.value.format,
+    format.value !== loaded.value.format ||
+    (format.value === 'Raw Binary' && baseAddress.value.trim() !== ''),
 )
 
 function processorOf(id: string): string | undefined {
@@ -197,6 +210,7 @@ async function reimport() {
       languageId: languageId.value,
       compilerSpecId: compilerSpecId.value,
       format: format.value,
+      baseAddress: format.value === 'Raw Binary' ? baseAddress.value.trim() || undefined : undefined,
     })
     // Only take what the server actually reported: an absent value is not a change.
     loaded.value = {
@@ -278,6 +292,17 @@ select {
   border-radius: 3px;
   padding: 2px 4px;
   font-size: 11px;
+}
+
+.base-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--akiba-input, #262637);
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 4px;
+  color: inherit;
+  font: inherit;
+  padding: 2px 6px;
 }
 
 .go {

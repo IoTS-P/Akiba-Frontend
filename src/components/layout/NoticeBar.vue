@@ -10,9 +10,16 @@
 
     <div v-if="expanded" class="list">
       <div v-if="!notices.length" class="empty">Nothing has happened yet.</div>
-      <div v-for="n in notices" :key="n.id" class="row" :class="n.kind">
+      <div
+        v-for="n in notices"
+        :key="n.id"
+        class="row"
+        :class="[n.kind, { clickable: !!n.sessionId }]"
+        @click="n.sessionId && emit('open-session', n.sessionId)"
+      >
         <span class="mark">{{ markFor(n.kind) }}</span>
         <span class="body">{{ n.text }}</span>
+        <span v-if="n.sessionId" class="go">Open ›</span>
         <span class="at">{{ clock(n.at) }}</span>
         <button class="drop" title="Dismiss" @click.stop="dismiss(n.id)">×</button>
       </div>
@@ -27,17 +34,19 @@
 import { computed, ref } from 'vue'
 import { notices, dismiss, clearFinished, runningCount, problemCount } from '@/stores/notices'
 
+const emit = defineEmits<{ 'open-session': [sessionId: string] }>()
 const expanded = ref(false)
 
 /** The line a reader sees without opening anything: the newest notice, or a count. */
 const summary = computed(() => {
+  const pending = notices.value.find(n => n.kind === 'action')
+  if (pending) return pending.text
   const newest = notices.value[0]
-  if (!newest) return 'No activity'
-  if (newest.kind === 'progress') return newest.text
-  return newest.text
+  return newest ? newest.text : 'No activity'
 })
 
 const dotClass = computed(() => {
+  if (notices.value.some(n => n.kind === 'action')) return 'action'
   if (problemCount.value) return 'error'
   if (runningCount.value) return 'busy'
   return notices.value.length ? 'ok' : 'idle'
@@ -45,6 +54,7 @@ const dotClass = computed(() => {
 
 function markFor(kind: string): string {
   if (kind === 'progress') return '•'
+  if (kind === 'action') return '?'
   return kind === 'error' ? '!' : '✓'
 }
 
@@ -97,6 +107,11 @@ function clock(at: number): string {
   background: var(--vscode-testing-iconPassed, #8bd18b);
 }
 
+.dot.action {
+  background: var(--akiba-warning, #ffce80);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--akiba-warning, #ffce80) 25%, transparent);
+}
+
 .dot.error {
   background: var(--vscode-errorForeground, #ff8f8f);
 }
@@ -145,6 +160,28 @@ function clock(at: number): string {
 .row .mark {
   flex: 0 0 10px;
   text-align: center;
+}
+
+.row.action .mark {
+  color: var(--akiba-warning, #ffce80);
+}
+
+.row.action {
+  background: color-mix(in srgb, var(--akiba-warning, #ffce80) 10%, transparent);
+}
+
+.row.clickable {
+  cursor: pointer;
+}
+
+.row.clickable:hover {
+  background: var(--akiba-hover, rgba(255, 255, 255, 0.06));
+}
+
+.go {
+  flex: 0 0 auto;
+  color: var(--akiba-info, #7fb0ff);
+  font-size: 0.72rem;
 }
 
 .row.error .mark {

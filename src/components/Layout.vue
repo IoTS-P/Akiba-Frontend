@@ -86,7 +86,7 @@
         </button>
       </nav>
       <!-- Work that finishes after the click: imports, moves, deletions. -->
-      <NoticeBar />
+      <NoticeBar @open-session="openConversation" />
 
       <div class="sidebar-footer">
         <div class="instance">
@@ -224,6 +224,7 @@ import { parkBinary } from '@/stores/pendingImport'
 import { setActiveSession, requestNewSession } from '@/stores/agentSession'
 import SystemStatus from '@/components/SystemStatus.vue'
 import NoticeBar from '@/components/layout/NoticeBar.vue'
+import { askAttention, settle } from '@/stores/notices'
 import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
 import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
 import { useHumanInTheLoop } from '@/composables/useHumanInTheLoop'
@@ -528,8 +529,19 @@ const {
 const confirmationName = ref('')
 const choiceName = ref('')
 
+/**
+ * One pending question at a time, so one notice each. They are the only signal a user
+ * looking at another activity gets that an agent is waiting on them.
+ */
+let confirmationNotice: number | null = null
+let choiceNotice: number | null = null
+
 watch(pendingConfirmation, async (pc) => {
   confirmationName.value = ''
+  if (confirmationNotice !== null) {
+    settle(confirmationNotice)
+    confirmationNotice = null
+  }
   if (!pc) return
   try {
     const { data } = await agentApi.getSession(pc.sessionId)
@@ -537,10 +549,19 @@ watch(pendingConfirmation, async (pc) => {
   } catch {
     confirmationName.value = pc.sessionId
   }
+  if (!pendingConfirmation.value) return
+  confirmationNotice = askAttention(
+    `${confirmationName.value} needs your answer: ${pc.toolName || 'a tool call'}`,
+    pc.sessionId,
+  )
 })
 
 watch(pendingChoice, async (pc) => {
   choiceName.value = ''
+  if (choiceNotice !== null) {
+    settle(choiceNotice)
+    choiceNotice = null
+  }
   if (!pc) return
   try {
     const { data } = await agentApi.getSession(pc.sessionId)
@@ -548,6 +569,11 @@ watch(pendingChoice, async (pc) => {
   } catch {
     choiceName.value = pc.sessionId
   }
+  if (!pendingChoice.value) return
+  choiceNotice = askAttention(
+    `${choiceName.value} is asking you to choose: ${pc.question || 'a question'}`,
+    pc.sessionId,
+  )
 })
 
 onMounted(() => startHumanInTheLoop())

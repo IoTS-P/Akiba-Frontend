@@ -524,7 +524,14 @@ export const projectApi = {
    */
   reimportProgram: (
     projectName: string,
-    body: { path: string; languageId?: string; compilerSpecId?: string; format?: string },
+    body: {
+      path: string
+      languageId?: string
+      compilerSpecId?: string
+      format?: string
+      /** Load address for a raw image; Ghidra cannot place one without it. */
+      baseAddress?: string
+    },
   ) =>
     api.post<{
       program: string
