@@ -2357,8 +2357,12 @@ async function pollStreamChunksOnce() {
       targetText = ''
       streamingText.value = ''
       streamingHtml.value = ''
-      streamingThinkHtml.value = ''
-      streamThinkingActive.value = false
+      // The turn keeps going: the reasoning already shown stays in the box, and this
+      // call's thinking gets its own clock.  Clearing it here is what made the box
+      // vanish and the blue spinner flash between generations.
+      thinkingStartedAt.value = Date.now()
+      thinkingEndedAt.value = 0
+      startClock()
       streamingChunkCount.value = 0
       streamInterruptedError.value = null
       streamStalled.value = false
@@ -2555,7 +2559,14 @@ function settleStreamIfPersisted(
   const covered = stored.length > 0 && typed.length > 0 &&
     stored.length >= typed.length && stored.startsWith(typed)
   if (typed.length === 0 || stored.length === 0 || !covered) return
-  archiveThinking(last.messageId)
+  if (streamFinalized.value) {
+    // Only the end of the turn retires the reasoning: a mid-turn row covers the answer
+    // but the next generation is still going to think.
+    archiveThinking(last.messageId)
+    liveTools.value = []
+    stoppingTools.value = new Set()
+    stopClock()
+  }
   targetText = ''
   streamingChunkCount.value = 0
   stopTypewriter()
@@ -2569,6 +2580,7 @@ function settleStreamIfPersisted(
 function appendToTypewriter(delta: string) {
   if (thinkingStartedAt.value && thinkingEndedAt.value === 0) {
     thinkingEndedAt.value = Date.now()
+    if (!liveTools.value.some(t => !t.finishedAt)) stopClock()
   }
   targetText += delta
   ensureTypewriter()
@@ -2635,12 +2647,15 @@ function thinkingFor(m: {
 
 function thinkingSeconds(): number {
   if (!thinkingStartedAt.value) return 0
-  const end = thinkingEndedAt.value || Date.now()
+  const end = thinkingEndedAt.value || clockTick.value || Date.now()
   return Math.max(0, Math.round((end - thinkingStartedAt.value) / 1000))
 }
 
 function appendThinking(delta: string) {
   if (!thinkingStartedAt.value) thinkingStartedAt.value = Date.now()
+  // The label counts seconds, so something has to tick; without this the box read the
+  // same number for minutes and the turn looked stuck.
+  startClock()
   thinkingEndedAt.value = 0
   thinkingRaw += delta
   scheduleStreamingRender()
@@ -2685,6 +2700,13 @@ function splitThinkBlock(text: string): { think: string; body: string; inProgres
   }
 }
 
+/**
+ * Reasoning runs to tens of kilobytes while it streams; rendering all of it every
+ * 150 ms made the whole page crawl during a long think, which read as the workspace
+ * being slow to load.  Only the tail is worth watching while it grows.
+ */
+const THINK_VIEW_CHARS = 20_000
+
 function renderStreamingNow() {
   const { think, body, inProgress } = splitThinkBlock(streamingText.value)
   // A provider with a reasoning channel fills the think buffer directly; models that
@@ -2692,7 +2714,10 @@ function renderStreamingNow() {
   const reasoning = thinkingRaw.trim().length > 0 ? thinkingRaw : think
   const stillThinking = reasoning.length > 0 && thinkingEndedAt.value === 0
   streamThinkingActive.value = stillThinking || inProgress
-  streamingThinkHtml.value = reasoning ? renderMarkdown(reasoning) : ''
+  const view = reasoning.length > THINK_VIEW_CHARS
+    ? `…\n\n${reasoning.slice(-THINK_VIEW_CHARS)}`
+    : reasoning
+  streamingThinkHtml.value = view ? renderMarkdown(view) : ''
   streamingHtml.value = body ? renderMarkdown(body) : ''
 }
 
