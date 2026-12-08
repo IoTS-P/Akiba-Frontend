@@ -31,7 +31,7 @@
           @click="toggleProject(p.name)"
           @contextmenu.prevent="projectMenu($event, p.name)"
           @dragover.prevent
-          @drop.prevent="importInto(p.name, '', $event)"
+          @drop.prevent.stop="importInto(p.name, '', $event)"
         >
           <span class="chevron">{{ open.has(p.name) ? '▾' : '▸' }}</span>
           <span class="name">{{ p.name }}</span>
@@ -205,9 +205,15 @@ async function reload(name: string) {
  * A binary enters Akiba first (the file store gives it an id) and is then attached to the
  * project folder, which is the same order the Files page uses.
  */
-/** A drop on the tree's empty space means "into the project that is open". */
+/**
+ * A drop on the tree's empty space means "into the project that is open".
+ *
+ * Only the empty space: a drop on a row was already answered by that row, and answering
+ * it again here is how one drag ended up importing into several projects.
+ */
 async function dropOnEmpty(ev: DragEvent) {
   dragOver.value = false
+  if (ev.target !== ev.currentTarget) return
   const project = selectedProject.value ?? projects.value[0]?.name
   if (!project) return
   await importInto(project, '', ev)
@@ -346,6 +352,12 @@ async function moveProgram(from: { project: string; path: string }, project: str
 }
 
 async function importInto(project: string, folder: string, ev: DragEvent) {
+  // One drag, one import. Several handlers can see the same drop (the row it landed on,
+  // the project above it, the empty tree around both), and each of them used to import.
+  const seen = ev as DragEvent & { __akibaDropHandled?: boolean }
+  if (seen.__akibaDropHandled) return
+  seen.__akibaDropHandled = true
+
   const moved = draggedProgram(ev)
   if (moved) {
     await moveProgram(moved, project, folder)

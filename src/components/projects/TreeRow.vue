@@ -151,6 +151,9 @@ function onDragOver(ev: DragEvent) {
 }
 
 function onDrop(ev: DragEvent) {
+  // Handled here and nowhere else: without this the same drop also reached the project
+  // row and the empty tree around it, and one drag imported into several projects.
+  ev.stopPropagation()
   // A drop lands where the row is: a folder takes it inside, a program takes it beside
   // itself — never at the root of a project the file already lives in.
   const cut = props.entry.path.lastIndexOf('/')
