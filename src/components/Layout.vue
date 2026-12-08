@@ -49,6 +49,11 @@
           @open="openConversation"
           @workspace="openWorkspace"
         />
+        <ProgramStatusBar
+          v-if="programScope && programScope.kind === 'program'"
+          :project="programScope.project"
+          :program="programScope.program"
+        />
         <div
           v-if="workspaceSessionId || programScope"
           class="resizer-h"
@@ -232,6 +237,7 @@ import InstancesSidebar from '@/components/instances/InstancesSidebar.vue'
 import ModulesSidebar from '@/components/modules/ModulesSidebar.vue'
 import SkillsSidebar from '@/components/skills/SkillsSidebar.vue'
 import WorkspacePanel from '@/components/workspace/WorkspacePanel.vue'
+import ProgramStatusBar from '@/components/projects/ProgramStatusBar.vue'
 import WorkspaceEditor from '@/components/workspace/WorkspaceEditor.vue'
 import { scriptApi } from '@/services/api'
 import { workspaceApi, type WorkspaceScope } from '@/services/workspace'

@@ -1,0 +1,252 @@
+<template>
+  <div class="program-bar">
+    <div class="head">
+      <span class="label">program</span>
+      <span class="name" :title="program">{{ shortName }}</span>
+      <span v-if="shortId" class="id" :title="programId ?? ''">{{ shortId }}</span>
+    </div>
+
+    <div class="row">
+      <span class="label">format</span>
+      <select v-model="format" :disabled="busy">
+        <option v-for="f in formats" :key="f" :value="f">{{ f }}</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <span class="label">arch</span>
+      <select v-model="languageId" :disabled="busy" @change="syncCompiler">
+        <option v-for="l in languages" :key="l.id" :value="l.id">{{ l.id }}</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <span class="label">compiler</span>
+      <select v-model="compilerSpecId" :disabled="busy">
+        <option v-for="c in compilers" :key="c.id" :value="c.id">{{ c.id }}</option>
+      </select>
+      <button class="go" :disabled="busy || !changed" @click="reimport">
+        {{ busy ? 'Re-importing…' : 'Re-import' }}
+      </button>
+    </div>
+
+    <div v-if="note" class="note" :class="{ bad: failed }">{{ note }}</div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { languageApi, projectApi } from '@/services/api'
+import { begin, finish } from '@/stores/notices'
+
+/**
+ * The program a workspace belongs to, and the language it was imported as.
+ *
+ * Ghidra fixes a program's language when its file is created, and its guess is
+ * occasionally wrong (a damaged image, a stripped header). Changing it means
+ * rebuilding the program from the binary it came from, which is why the button is
+ * separate from the dropdowns: browsing the list must not rebuild anything.
+ */
+const props = defineProps<{ project: string; program: string }>()
+const emit = defineEmits<{ changed: [] }>()
+
+interface Language {
+  id: string
+  compilerSpecs: { id: string; name: string | null }[]
+}
+
+const programId = ref<string | null>(null)
+const languageId = ref('')
+const compilerSpecId = ref('')
+const format = ref('')
+const formats = ref<string[]>([])
+const languages = ref<Language[]>([])
+const busy = ref(false)
+const note = ref('')
+const failed = ref(false)
+
+/** What the program was when this panel loaded, so "nothing changed" means nothing to do. */
+const loaded = ref({ languageId: '', compilerSpecId: '', format: '' })
+
+const shortName = computed(() => props.program.split('/').pop() ?? props.program)
+const shortId = computed(() => (programId.value ? programId.value.slice(0, 8) : ''))
+const compilers = computed(
+  () => languages.value.find((l) => l.id === languageId.value)?.compilerSpecs ?? [],
+)
+const changed = computed(
+  () =>
+    languageId.value !== loaded.value.languageId ||
+    compilerSpecId.value !== loaded.value.compilerSpecId ||
+    format.value !== loaded.value.format,
+)
+
+function processorOf(id: string): string | undefined {
+  return id.includes(':') ? id.split(':')[0] : undefined
+}
+
+async function load() {
+  note.value = ''
+  failed.value = false
+  try {
+    const [describedResponse, formatResponse] = await Promise.all([
+      projectApi.describeProgram(props.project, props.program),
+      languageApi.formats(),
+    ])
+    const described = describedResponse.data
+    programId.value = described.programId
+    format.value = described.format ?? ''
+    languageId.value = described.languageId ?? ''
+    compilerSpecId.value = described.compilerSpecId ?? ''
+    formats.value = formatResponse.data.formats
+    loaded.value = {
+      languageId: languageId.value,
+      compilerSpecId: compilerSpecId.value,
+      format: format.value,
+    }
+    await loadLanguages()
+  } catch (e: any) {
+    failed.value = true
+    note.value = e?.response?.data?.error || 'Could not read this program.'
+  }
+}
+
+/** Another language may not offer the compiler spec that was selected. */
+async function syncCompiler() {
+  await loadLanguages()
+  if (!compilers.value.some((c) => c.id === compilerSpecId.value)) {
+    compilerSpecId.value = compilers.value[0]?.id ?? ''
+  }
+}
+
+async function loadLanguages() {
+  const processor = processorOf(languageId.value)
+  const { data } = await languageApi.list(processor)
+  languages.value = data.languages.map((l) => ({ id: l.id, compilerSpecs: l.compilerSpecs }))
+  // The program's own language always stays selectable, even if the processor filter hides it.
+  if (languageId.value && !languages.value.some((l) => l.id === languageId.value)) {
+    const { data: all } = await languageApi.list(undefined, languageId.value)
+    languages.value = [...all.languages.map((l) => ({ id: l.id, compilerSpecs: l.compilerSpecs })), ...languages.value]
+  }
+}
+
+async function reimport() {
+  const what = `${shortName.value} as ${languageId.value} / ${compilerSpecId.value || 'default'}`
+  const agreed = window.confirm(
+    `Re-import ${what}?\n\nThe program is rebuilt from its binary. Its comments, analysis and ` +
+      `bookmarks are lost; its id and workspace are kept.`,
+  )
+  if (!agreed) return
+
+  busy.value = true
+  note.value = ''
+  failed.value = false
+  const notice = begin(`Re-importing ${shortName.value}`)
+  try {
+    const { data } = await projectApi.reimportProgram(props.project, {
+      path: props.program,
+      languageId: languageId.value,
+      compilerSpecId: compilerSpecId.value,
+      format: format.value,
+    })
+    loaded.value = {
+      languageId: data.arch ?? languageId.value,
+      compilerSpecId: data.compilerSpec ?? compilerSpecId.value,
+      format: data.format ?? format.value,
+    }
+    languageId.value = loaded.value.languageId
+    compilerSpecId.value = loaded.value.compilerSpecId
+    format.value = loaded.value.format
+    note.value = `Re-imported as ${loaded.value.languageId} / ${loaded.value.compilerSpecId || 'default'}`
+    finish(notice, 'ok', `${shortName.value} re-imported`)
+    emit('changed')
+  } catch (e: any) {
+    failed.value = true
+    note.value = e?.response?.data?.error || 'Re-import failed.'
+    finish(notice, 'error', `${shortName.value}: ${note.value}`)
+  } finally {
+    busy.value = false
+  }
+}
+
+onMounted(load)
+watch(() => [props.project, props.program], load)
+</script>
+
+<style scoped>
+.program-bar {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--vscode-panel-border, #333346);
+  background: var(--vscode-sideBar-background, #1e1e2e);
+  font-size: 11px;
+  color: var(--vscode-foreground, #e6e9f5);
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+.id {
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 10px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.label {
+  width: 52px;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+  flex: 0 0 auto;
+}
+
+select {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: var(--vscode-input-background, #2a2a3c);
+  color: var(--vscode-input-foreground, #e6e9f5);
+  border: 1px solid var(--vscode-input-border, #333346);
+  border-radius: 3px;
+  padding: 2px 4px;
+  font-size: 11px;
+}
+
+.go {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border: 1px solid var(--vscode-focusBorder, #7fb0ff);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--vscode-foreground, #e6e9f5);
+  cursor: pointer;
+}
+
+.go:disabled {
+  opacity: 0.45;
+  cursor: default;
+  border-color: var(--vscode-input-border, #333346);
+}
+
+.note {
+  margin-top: 4px;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
+}
+
+.note.bad {
+  color: var(--vscode-errorForeground, #ff8f8f);
+}
+</style>

@@ -508,6 +508,32 @@ export const projectApi = {
     api.get(`/projects/${encodeURIComponent(name)}/export`, { responseType: 'blob' }),
   exportWorkspace: (name: string) =>
     api.get(`/projects/${encodeURIComponent(name)}/export_workspace`, { responseType: 'blob' }),
+  /** What a program is: identities plus the language and format it is stored in. */
+  describeProgram: (projectName: string, path: string) =>
+    api.get<{
+      path: string
+      programId: string | null
+      binaryId: number | null
+      languageId: string | null
+      compilerSpecId: string | null
+      format: string | null
+    }>(`/projects/${encodeURIComponent(projectName)}/program`, { params: { path } }),
+  /**
+   * Rebuild a program from its stored binary under another language or format.
+   * The program id and its workspace are kept; annotations are not.
+   */
+  reimportProgram: (
+    projectName: string,
+    body: { path: string; languageId?: string; compilerSpecId?: string; format?: string },
+  ) =>
+    api.post<{
+      program: string
+      folder: string
+      programId: string | null
+      arch: string | null
+      format: string | null
+      compilerSpec: string | null
+    }>(`/projects/${encodeURIComponent(projectName)}/programs/reimport`, body),
   /** Import a binary from the selected instance into a project folder. */
   importBinary: (name: string, payload: { binaryId: string; folder?: string; asName?: string }) =>
     api.post<{ target: string; program: string; folder: string }>(
@@ -700,4 +726,27 @@ export interface UpdateStatus {
 export const updateApi = {
   getStatus: () => api.get<UpdateStatus>('/update/status'),
   check: () => api.post<UpdateStatus>('/update/check'),
+}
+
+/**
+ * Languages and formats Ghidra can open.
+ *
+ * A compiler spec belongs to a language, so the two travel together: the pair is
+ * what a re-import actually chooses.
+ */
+export const languageApi = {
+  list: (processor?: string, query?: string) =>
+    api.get<{
+      languages: {
+        id: string
+        description: string | null
+        processor: string
+        bits: number
+        endian: string
+        variant: string | null
+        compilerSpecs: { id: string; name: string | null }[]
+      }[]
+    }>('/languages', { params: { processor, q: query, limit: 500 } }),
+  formats: () => api.get<{ formats: string[] }>('/languages/formats'),
+  processors: () => api.get<{ processors: string[] }>('/languages/processors'),
 }
