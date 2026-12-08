@@ -356,7 +356,7 @@
               <span v-else class="live-tool-done" aria-label="Finished">✓</span>
               <span class="live-tool-name">{{ t.name }}</span>
               <span class="live-tool-args">{{ t.summary }}</span>
-              <span class="live-tool-elapsed">{{ elapsedLabel(t.startedAt, t.finishedAt) }}</span>
+              <span v-if="!t.finishedAt" class="live-tool-elapsed">{{ elapsedLabel(t.startedAt) }}</span>
               <button
                 v-if="!t.finishedAt"
                 class="live-tool-stop"
@@ -366,7 +366,10 @@
             </div>
           </div>
           <!-- Transient messages after the last server message (not yet answered) -->
-          <div v-if="turnRunning && !streamingText" class="msg assistant pending">
+          <div
+            v-if="turnRunning && !streamingText && !streamingThinkHtml && !streamThinkingActive"
+            class="msg assistant pending"
+          >
             <div class="role">Akiba</div>
             <div class="content"><span class="pending-spinner" aria-label="Working"></span></div>
           </div>
@@ -1905,7 +1908,7 @@ const liveTools = ref<LiveTool[]>([])
 /** Cards whose stop button has been pressed and is waiting for the tool to end. */
 const stoppingTools = ref<Set<string>>(new Set())
 /** Text the model finished before calling a tool, in the order it said it. */
-const streamCommits = ref<Array<{ html: string }>>([])
+const streamCommits = ref<Array<{ html: string; text: string }>>([])
 /**
  * True once the model has stopped producing this answer.
  *
@@ -1973,7 +1976,7 @@ function commitStreamingText() {
   renderStreamingNow()
   const html = streamingHtml.value || streamingText.value
   if (!html) return
-  streamCommits.value = [...streamCommits.value, { html }]
+  streamCommits.value = [...streamCommits.value, { html, text: targetText.trim() }]
   streamingText.value = ''
   streamingHtml.value = ''
   targetText = ''
@@ -2534,6 +2537,13 @@ function settleStreamIfPersisted(
   const last = rows[rows.length - 1]
   if (!last || last.role !== 'assistant') return
   const stored = (last.content ?? '').trim()
+  // A paragraph committed before a tool call is stored on its own assistant row; while
+  // that row is on screen the committed copy says the same thing a second time.
+  if (stored && streamCommits.value.length) {
+    const left = [...streamCommits.value]
+    while (left.length && left[0].text && stored.includes(left[0].text)) left.shift()
+    if (left.length !== streamCommits.value.length) streamCommits.value = left
+  }
   const typed = (targetText || streamingText.value).trim()
   // Retire the bubble only when the stored row already covers what is on screen. A
   // mid-turn row is shorter than the answer still streaming, and clearing on it left
