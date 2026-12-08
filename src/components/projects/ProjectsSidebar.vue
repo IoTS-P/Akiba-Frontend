@@ -163,17 +163,33 @@ async function onChanged(source: string, target?: string) {
   if (target && target !== source && entriesByProject[target]) await reload(target)
 }
 
+/** How many times a tree read is retried while a write still holds the project. */
+const busyRetries = new Map<string, number>()
+const BUSY_RETRY_MS = 1500
+const BUSY_RETRY_LIMIT = 4
+
+/** Ghidra's words for "somebody is writing": a lock, not a failure worth reporting. */
+function isBusyMessage(message: string): boolean {
+  return /in use/i.test(message) || /open by a running session/i.test(message)
+}
+
 async function reload(name: string) {
   loading[name] = true
   try {
     const { data } = await projectApi.tree(name)
     entriesByProject[name] = data.entries
+    busyRetries.delete(name)
   } catch (e: any) {
     const message = e?.response?.data?.error || ''
-    // While an import holds the project, reading its tree fails. That is expected, not news.
-    if (!(importing.value.has(name) && /in use/i.test(message))) {
-      error.value = explainFailure(message || `Could not read project ${name}.`, name)
+    // An import or an attach holds the project for a moment; reading the tree then fails.
+    // That is expected, so the read is retried quietly instead of painting a red line.
+    if (isBusyMessage(message) || importing.value.has(name)) {
+      const tries = (busyRetries.get(name) ?? 0) + 1
+      busyRetries.set(name, tries)
+      if (tries <= BUSY_RETRY_LIMIT) window.setTimeout(() => void reload(name), BUSY_RETRY_MS)
+      return
     }
+    error.value = explainFailure(message || `Could not read project ${name}.`, name)
   } finally {
     loading[name] = false
   }
@@ -268,10 +284,12 @@ async function attachBinary(binary: { id: number; name: string }, project: strin
       project,
     )
   } finally {
+    // Read the tree while the project is still marked: the write that just finished can
+    // hold it for a moment, and that is not an error to show.
+    await reload(project)
     const done = new Set(importing.value)
     done.delete(project)
     importing.value = done
-    await reload(project)
   }
 }
 
@@ -348,10 +366,12 @@ async function importInto(project: string, folder: string, ev: DragEvent) {
   } catch (e: any) {
     error.value = explainFailure(e?.response?.data?.error || 'Import failed.', project)
   } finally {
+    // Read the tree while the project is still marked: the write that just finished can
+    // hold it for a moment, and that is not an error to show.
+    await reload(project)
     const done = new Set(importing.value)
     done.delete(project)
     importing.value = done
-    await reload(project)
   }
 }
 
