@@ -549,21 +549,6 @@
       @created="onSessionCreated"
     />
 
-    <ToolConfirmModal
-      :request="pendingConfirmation"
-      :busy="confirmationBusy"
-      :agent-name="confirmationSessionName"
-      @approve="approve"
-      @deny="deny"
-    />
-
-    <UserChoiceModal
-      :request="pendingChoice"
-      :busy="choiceBusy"
-      :agent-name="choiceSessionName"
-      @submit="respondChoice($event, false)"
-      @cancel="respondChoice(null, true)"
-    />
   </div>
 </template>
 
@@ -576,9 +561,6 @@ import type { StoredKeyEntry } from '@/services/api'
 import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
 import ConversationPanel from '@/components/agent/ConversationPanel.vue'
 import NewSessionModal from '@/components/agent/NewSessionModal.vue'
-import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
-import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
-import { useHumanInTheLoop } from '@/composables/useHumanInTheLoop'
 import { formatTime, formatBytes, formatDuration, shortId } from '@/utils/agentFormat'
 
 const sessions = ref<AgentSession[]>([])
@@ -839,9 +821,6 @@ onMounted(async () => {
   startListPolling()
   void refreshAllStatuses()
 
-  // Human-in-the-loop prompts for ANY session (e.g. a sub-agent).
-  startHumanInTheLoop()
-
   // Check URL params for a pre-selected session (e.g. from workflow detail)
   const params = new URLSearchParams(window.location.hash.split('?')[1] || window.location.search)
   const presetSession = params.get('sessionId')
@@ -907,7 +886,6 @@ onUnmounted(() => {
   stopStatusPolling()
   stopListPolling()
   if (nowTickInterval) { clearInterval(nowTickInterval); nowTickInterval = null }
-  stopHumanInTheLoop()
   stopStreamPolling()
   // Clear the hover card's leave-debounce timer to prevent a
   // dangling setTimeout from firing after unmount and clobbering
@@ -1507,31 +1485,6 @@ function startStatusPolling() {
  * `pendingConfirmation` field. Cleared when the backend no longer
  * reports one (i.e. the user responded or the tool timed out).
  */
-const {
-  pendingConfirmation,
-  confirmationBusy,
-  pendingChoice,
-  choiceBusy,
-  start: startHumanInTheLoop,
-  stop: stopHumanInTheLoop,
-  approve,
-  deny,
-  respondChoice
-} = useHumanInTheLoop()
-
-/** Name of the agent that raised the open confirmation, if known. */
-const confirmationSessionName = computed(() => {
-  const cs = pendingConfirmation.value
-  if (!cs) return null
-  return findSessionById(cs.sessionId)?.sessionName ?? cs.sessionId
-})
-
-/** Name of the agent that raised the open choice request, if known. */
-const choiceSessionName = computed(() => {
-  const cs = pendingChoice.value
-  if (!cs) return null
-  return findSessionById(cs.sessionId)?.sessionName ?? cs.sessionId
-})
 
 function stopStatusPolling() {
   if (statusPollInterval != null) {

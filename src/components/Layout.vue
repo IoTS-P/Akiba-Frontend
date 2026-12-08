@@ -185,6 +185,24 @@
       </div>
 
     </main>
+
+    <!-- Prompts from any session, shown wherever the reader happens to be: the agent
+         waiting for an answer does not know which page is on screen. -->
+    <ToolConfirmModal
+      :request="pendingConfirmation"
+      :busy="confirmationBusy"
+      :agent-name="confirmationName"
+      @approve="approve"
+      @deny="deny"
+    />
+
+    <UserChoiceModal
+      :request="pendingChoice"
+      :busy="choiceBusy"
+      :agent-name="choiceName"
+      @submit="respondChoice($event, false)"
+      @cancel="respondChoice(null, true)"
+    />
   </div>
 </template>
 
@@ -195,6 +213,10 @@ import { useAuthStore } from '@/stores/auth'
 import { useInstanceStore } from '@/stores/instance'
 import { parkBinary } from '@/stores/pendingImport'
 import SystemStatus from '@/components/SystemStatus.vue'
+import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
+import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
+import { useHumanInTheLoop } from '@/composables/useHumanInTheLoop'
+import { agentApi } from '@/services/api'
 import AgentSidebar from '@/components/sidebar/AgentSidebar.vue'
 import ProjectsSidebar from '@/components/projects/ProjectsSidebar.vue'
 import FilesSidebar from '@/components/files/FilesSidebar.vue'
@@ -433,6 +455,53 @@ if (import.meta.env.DEV) {
     }
   })
 }
+
+/**
+ * Tool confirmations and asks live in the shell, not in the agent page.
+ *
+ * The worker that is waiting for an answer keeps waiting whether or not its page is on
+ * screen; if the poll stopped with the page, a prompt would expire unanswered and the
+ * tool would be refused by default.
+ */
+const {
+  pendingConfirmation,
+  confirmationBusy,
+  pendingChoice,
+  choiceBusy,
+  start: startHumanInTheLoop,
+  stop: stopHumanInTheLoop,
+  approve,
+  deny,
+  respondChoice,
+} = useHumanInTheLoop()
+
+const confirmationName = ref('')
+const choiceName = ref('')
+
+watch(pendingConfirmation, async (pc) => {
+  confirmationName.value = ''
+  if (!pc) return
+  try {
+    const { data } = await agentApi.getSession(pc.sessionId)
+    confirmationName.value = data.sessionName || pc.sessionId
+  } catch {
+    confirmationName.value = pc.sessionId
+  }
+})
+
+watch(pendingChoice, async (pc) => {
+  choiceName.value = ''
+  if (!pc) return
+  try {
+    const { data } = await agentApi.getSession(pc.sessionId)
+    choiceName.value = data.sessionName || pc.sessionId
+  } catch {
+    choiceName.value = pc.sessionId
+  }
+})
+
+onMounted(() => startHumanInTheLoop())
+onUnmounted(() => stopHumanInTheLoop())
 
 const SIDEBAR_KEY = 'akiba.sidebar.width'
 const SPLIT_KEY = 'akiba.sidebar.split'
