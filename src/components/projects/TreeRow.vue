@@ -56,6 +56,7 @@
         @error="$emit('error', $event)"
         @changed="$emit('changed', $event)"
         @drop-import="$emit('drop-import', $event)"
+        @place-binary="$emit('place-binary', $event)"
       />
     </template>
   </div>
@@ -65,6 +66,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { projectApi } from '@/services/api'
 import { copyText } from '@/utils/clipboard'
+import { pendingBinary } from '@/stores/pendingImport'
 
 interface Entry {
   path: string
@@ -86,6 +88,7 @@ const emit = defineEmits<{
   changed: [project?: string]
   error: [message: string]
   'drop-import': [payload: { folder: string; event: DragEvent }]
+  'place-binary': [folder: string]
 }>()
 
 const expanded = ref(false)
@@ -105,6 +108,12 @@ const children = computed(() => {
 function activate() {
   menu.value = false
   if (props.entry.folder) {
+    // A binary waiting for a place takes the click; opening the folder is the other
+    // meaning of clicking it, and it can wait until there is nothing to place.
+    if (pendingBinary.value) {
+      emit('place-binary', props.entry.path)
+      return
+    }
     expanded.value = !expanded.value
     return
   }

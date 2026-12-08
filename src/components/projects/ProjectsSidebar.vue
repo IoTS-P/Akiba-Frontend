@@ -43,6 +43,10 @@
         </div>
 
         <template v-if="open.has(p.name)">
+          <div v-if="pendingBinary" class="hint pending">
+            Placement: <strong>{{ pendingBinary.name }}</strong> — click a folder
+            <button class="link-btn" @click="clearPendingBinary">Cancel</button>
+          </div>
           <div v-if="draft.kind === 'folder' && draft.project === p.name" class="draft draft-in-tree">
             <input
               ref="draftInput"
@@ -66,6 +70,7 @@
             @changed="onChanged(p.name, $event)"
             @error="error = $event"
             @drop-import="importInto(p.name, $event.folder, $event.event)"
+            @place-binary="placeBinary(p.name, $event)"
           />
         </template>
       </div>
@@ -97,6 +102,7 @@
 import { nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import TreeRow from '@/components/projects/TreeRow.vue'
 import { projectApi, fileApi } from '@/services/api'
+import { pendingBinary, clearPendingBinary } from '@/stores/pendingImport'
 
 interface Entry {
   path: string
@@ -243,6 +249,14 @@ function draggedBinary(ev: DragEvent): { id: number; name: string } | null {
  * It is already imported — it has an id — so this only attaches it to the project folder
  * instead of copying the bytes in again.
  */
+/** The click that finishes a drag dropped on the projects tab. */
+async function placeBinary(project: string, folder: string) {
+  const binary = pendingBinary.value
+  if (!binary) return
+  clearPendingBinary()
+  await attachBinary(binary, project, folder)
+}
+
 async function attachBinary(binary: { id: number; name: string }, project: string, folder: string) {
   error.value = ''
   importing.value = new Set(importing.value).add(project)

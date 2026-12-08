@@ -192,6 +192,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useInstanceStore } from '@/stores/instance'
+import { parkBinary } from '@/stores/pendingImport'
 import SystemStatus from '@/components/SystemStatus.vue'
 import AgentSidebar from '@/components/sidebar/AgentSidebar.vue'
 import ProjectsSidebar from '@/components/projects/ProjectsSidebar.vue'
@@ -300,9 +301,20 @@ function onTabDragLeave() {
 
 function onTabDrop(ev: DragEvent, t: { key: string }) {
   window.clearTimeout(tabHoverTimer)
+  // A binary dropped on the projects tab still carries its payload here, before the
+  // sidebar swaps and the drag would end with it.
+  const raw = ev.dataTransfer?.getData('application/x-akiba-binary')
+  if (raw && t.key === '/projects') {
+    try {
+      const parsed = JSON.parse(raw) as { id?: number; name?: string }
+      if (typeof parsed.id === 'number') {
+        parkBinary({ id: parsed.id, name: parsed.name ?? '' })
+      }
+    } catch {
+      // Not ours; the tab switch below is still the right outcome.
+    }
+  }
   openPage(t)
-  // The drop itself carries nothing: it only says "open this activity", and the row the
-  // reader meant to hit is one more gesture away.
   ev.stopPropagation()
 }
 
