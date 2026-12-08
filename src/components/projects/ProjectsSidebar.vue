@@ -94,6 +94,7 @@
       </template>
     </div>
 
+    <div v-if="importingNote" class="hint ok">{{ importingNote }}</div>
     <div v-if="error" class="hint error">{{ error }}</div>
   </div>
 </template>
@@ -164,6 +165,9 @@ async function onChanged(source: string, target?: string) {
 }
 
 /** How many times a tree read is retried while a write still holds the project. */
+/** A calm line for outcomes that are not failures, e.g. a binary that was already there. */
+const importingNote = ref('')
+
 const busyRetries = new Map<string, number>()
 const BUSY_RETRY_MS = 1500
 const BUSY_RETRY_LIMIT = 4
@@ -277,7 +281,13 @@ async function attachBinary(binary: { id: number; name: string }, project: strin
   error.value = ''
   importing.value = new Set(importing.value).add(project)
   try {
-    await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
+    const { data } = await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
+    if ((data as { alreadyPresent?: boolean }).alreadyPresent) {
+      // Not a conflict: that folder already holds this binary, which is what was asked for.
+      error.value = ''
+      importingNote.value = `${binary.name} is already in ${project}${folder ? `/${folder}` : ''}`
+      window.setTimeout(() => (importingNote.value = ''), 3000)
+    }
   } catch (e: any) {
     error.value = explainFailure(
       e?.response?.data?.error || `Could not attach ${binary.name} to ${project}.`,
@@ -638,6 +648,10 @@ void emit
   padding: 6px 12px;
   font-size: 12px;
   color: var(--akiba-chat-text-faint);
+}
+
+.hint.ok {
+  color: var(--vscode-testing-iconPassed, #8bd18b);
 }
 
 .hint.error {
