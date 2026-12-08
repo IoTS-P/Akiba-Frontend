@@ -198,15 +198,20 @@ async function reimport() {
       compilerSpecId: compilerSpecId.value,
       format: format.value,
     })
+    // Only take what the server actually reported: an absent value is not a change.
     loaded.value = {
-      languageId: data.arch ?? languageId.value,
-      compilerSpecId: data.compilerSpec ?? compilerSpecId.value,
-      format: data.format ?? format.value,
+      languageId: data.arch || languageId.value,
+      compilerSpecId: data.compilerSpec || compilerSpecId.value,
+      format: data.format || format.value,
     }
     languageId.value = loaded.value.languageId
     compilerSpecId.value = loaded.value.compilerSpecId
     format.value = loaded.value.format
-    note.value = `Re-imported as ${loaded.value.languageId} / ${loaded.value.compilerSpecId || 'default'}`
+    note.value =
+      data.metadataRecorded === false
+        ? 'Re-imported, but the binary row this program came from no longer exists — nothing was recorded there.'
+        : `Re-imported as ${loaded.value.languageId} / ${loaded.value.compilerSpecId || 'default'}`
+    failed.value = data.metadataRecorded === false
     finish(notice, 'ok', `${shortName.value} re-imported`)
     emit('changed')
   } catch (e: any) {

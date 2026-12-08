@@ -533,6 +533,8 @@ export const projectApi = {
       arch: string | null
       format: string | null
       compilerSpec: string | null
+      /** False when the program's binary row no longer exists, so nothing was recorded. */
+      metadataRecorded?: boolean
     }>(`/projects/${encodeURIComponent(projectName)}/programs/reimport`, body),
   /** Import a binary from the selected instance into a project folder. */
   importBinary: (name: string, payload: { binaryId: string; folder?: string; asName?: string }) =>

@@ -79,6 +79,12 @@ const title = computed(() => {
       return 'File Access Outside Workspace'
     case 'long_timeout':
       return 'Long Running Tool Call'
+    case 'program_delete':
+      return 'Delete Program'
+    case 'program_reimport':
+      return 'Re-import Program'
+    case 'program_switch':
+      return 'Switch Program'
     default:
       return 'Tool Confirmation Required'
   }
