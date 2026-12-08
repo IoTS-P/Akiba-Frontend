@@ -16,7 +16,9 @@
     <div class="row">
       <span class="label">arch</span>
       <select v-model="languageId" :disabled="busy" @change="syncCompiler">
-        <option v-for="l in languages" :key="l.id" :value="l.id">{{ l.id }}</option>
+        <optgroup v-for="group in grouped" :key="group.processor" :label="group.processor">
+          <option v-for="l in group.items" :key="l.id" :value="l.id">{{ l.id }}</option>
+        </optgroup>
       </select>
     </div>
 
@@ -61,7 +63,8 @@ const languageId = ref('')
 const compilerSpecId = ref('')
 const format = ref('')
 const formats = ref<string[]>([])
-const languages = ref<Language[]>([])
+/** The whole catalogue: 177 languages, grouped by processor in the dropdown. */
+const all = ref<Language[]>([])
 const busy = ref(false)
 const note = ref('')
 const failed = ref(false)
@@ -71,8 +74,24 @@ const loaded = ref({ languageId: '', compilerSpecId: '', format: '' })
 
 const shortName = computed(() => props.program.split('/').pop() ?? props.program)
 const shortId = computed(() => (programId.value ? programId.value.slice(0, 8) : ''))
+/** Grouped for the dropdown: the program's own processor first, then the rest by name. */
+const grouped = computed(() => {
+  const own = processorOf(languageId.value)
+  const byProcessor = new Map<string, Language[]>()
+  for (const language of all.value) {
+    const key = processorOf(language.id) ?? 'other'
+    const list = byProcessor.get(key)
+    if (list) list.push(language)
+    else byProcessor.set(key, [language])
+  }
+  return [...byProcessor.entries()]
+    .map(([processor, items]) => ({ processor, items }))
+    .sort((a, b) => (a.processor === own ? -1 : b.processor === own ? 1 : a.processor.localeCompare(b.processor)))
+})
+
+/** A compiler spec belongs to a language, so the options follow the one that is selected. */
 const compilers = computed(
-  () => languages.value.find((l) => l.id === languageId.value)?.compilerSpecs ?? [],
+  () => all.value.find((l) => l.id === languageId.value)?.compilerSpecs ?? [],
 )
 const changed = computed(
   () =>
@@ -113,9 +132,8 @@ async function load() {
   }
 }
 
-/** Another language may not offer the compiler spec that was selected. */
-async function syncCompiler() {
-  await loadLanguages()
+/** Another language rarely offers the compiler spec that was selected; fall back to its first. */
+function syncCompiler() {
   if (!compilers.value.some((c) => c.id === compilerSpecId.value)) {
     compilerSpecId.value = compilers.value[0]?.id ?? ''
   }
@@ -129,7 +147,7 @@ async function syncCompiler() {
  * the user nothing. The program's own language is always kept, whatever it is.
  */
 async function loadLanguages() {
-  const response = await languageApi.list()
+  const response = await languageApi.list(undefined, undefined, 2000)
   const body: unknown = response?.data
   const list = Array.isArray((body as any)?.languages)
     ? ((body as any).languages as any[])
@@ -141,11 +159,7 @@ async function loadLanguages() {
     note.value = `The language list came back empty — the server sent ${describeShape(body)}`
     return
   }
-  const all: Language[] = list.map((l: any) => ({ id: String(l.id), compilerSpecs: l.compilerSpecs ?? [] }))
-  const processor = processorOf(languageId.value)
-  const matching = processor ? all.filter((l) => l.id.startsWith(`${processor}:`)) : all
-  const own = all.find((l) => l.id === languageId.value)
-  languages.value = own && !matching.some((l) => l.id === own.id) ? [own, ...matching] : matching
+  all.value = list.map((l: any) => ({ id: String(l.id), compilerSpecs: l.compilerSpecs ?? [] }))
 }
 
 /** Status and server message, so a failed call names itself rather than the panel. */

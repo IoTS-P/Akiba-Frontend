@@ -735,7 +735,7 @@ export const updateApi = {
  * what a re-import actually chooses.
  */
 export const languageApi = {
-  list: (processor?: string, query?: string) =>
+  list: (processor?: string, query?: string, limit = 500) =>
     api.get<{
       languages: {
         id: string
@@ -746,7 +746,7 @@ export const languageApi = {
         variant: string | null
         compilerSpecs: { id: string; name: string | null }[]
       }[]
-    }>('/languages', { params: { processor, q: query, limit: 500 } }),
+    }>('/languages', { params: { processor, q: query, limit } }),
   formats: () => api.get<{ formats: string[] }>('/languages/formats'),
   processors: () => api.get<{ processors: string[] }>('/languages/processors'),
 }
