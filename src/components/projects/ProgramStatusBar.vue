@@ -25,10 +25,11 @@
       <select v-model="compilerSpecId" :disabled="busy">
         <option v-for="c in compilers" :key="c.id" :value="c.id">{{ c.id }}</option>
       </select>
-      <button class="go" :disabled="busy || !changed" @click="reimport">
-        {{ busy ? 'Re-importing…' : 'Re-import' }}
-      </button>
     </div>
+
+    <button class="go" :disabled="busy || !changed" @click="reimport">
+      {{ busy ? 'Re-importing…' : 'Re-import' }}
+    </button>
 
     <div v-if="note" class="note" :class="{ bad: failed }">{{ note }}</div>
   </div>
@@ -106,7 +107,8 @@ async function load() {
     await loadLanguages()
   } catch (e: any) {
     failed.value = true
-    note.value = e?.response?.data?.error || 'Could not read this program.'
+    note.value = e?.response?.data?.error || e?.message || 'Could not read this program.'
+    console.error('[program bar] load failed', e)
   }
 }
 
@@ -118,15 +120,20 @@ async function syncCompiler() {
   }
 }
 
+/**
+ * The catalogue is small (177 entries), so it is fetched whole and filtered here.
+ *
+ * Filtering on the server meant the dropdown depended on the processor spelling in
+ * the catalogue matching the one in the program's language id; an empty list told
+ * the user nothing. The program's own language is always kept, whatever it is.
+ */
 async function loadLanguages() {
+  const { data } = await languageApi.list()
+  const all: Language[] = data.languages.map((l) => ({ id: l.id, compilerSpecs: l.compilerSpecs }))
   const processor = processorOf(languageId.value)
-  const { data } = await languageApi.list(processor)
-  languages.value = data.languages.map((l) => ({ id: l.id, compilerSpecs: l.compilerSpecs }))
-  // The program's own language always stays selectable, even if the processor filter hides it.
-  if (languageId.value && !languages.value.some((l) => l.id === languageId.value)) {
-    const { data: all } = await languageApi.list(undefined, languageId.value)
-    languages.value = [...all.languages.map((l) => ({ id: l.id, compilerSpecs: l.compilerSpecs })), ...languages.value]
-  }
+  const matching = processor ? all.filter((l) => l.id.startsWith(`${processor}:`)) : all
+  const own = all.find((l) => l.id === languageId.value)
+  languages.value = own && !matching.some((l) => l.id === own.id) ? [own, ...matching] : matching
 }
 
 async function reimport() {
@@ -226,8 +233,10 @@ select {
 }
 
 .go {
-  flex: 0 0 auto;
-  padding: 2px 8px;
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 3px 8px;
   border: 1px solid var(--vscode-focusBorder, #7fb0ff);
   border-radius: 3px;
   background: transparent;
