@@ -195,6 +195,12 @@
                  indicator is rendered once below the message list,
                  next to the streaming bubble. -->
             <template v-else>
+            <details v-if="thinkingByMessage[m.messageId]" class="think-details">
+              <summary class="think-summary">
+                Thought for {{ Math.round(thinkingByMessage[m.messageId].ms / 1000) }}s
+              </summary>
+              <div class="think-content" v-html="thinkingByMessage[m.messageId].html"></div>
+            </details>
             <div class="msg-header">
               <span class="role">{{ roleLabel(m) }}</span>
               <span class="time">{{ m.messageId === STREAMING_MESSAGE_ID ? (streamFinalized ? 'saving…' : 'streaming') : formatTime(m.createdAt) }}{{ m.role === 'tool' ? toolDurationLabel(m) : '' }}<span v-if="isInterruptedPartialMessage(m)" class="interrupted-badge">⚠ interrupted partial</span></span>
@@ -405,11 +411,11 @@
                  chain-of-thought into the body.  Expanded while the
                  model is still thinking, auto-collapsed once the
                  closing tag arrives; the user can re-open it. -->
-            <details v-if="streamingThinkHtml || streamThinkingActive"
-                     class="think-details" :open="streamThinkingActive">
+            <details v-if="streamingThinkHtml || streamThinkingActive" class="think-details">
               <summary class="think-summary">
                 <span v-if="streamThinkingActive" class="stream-stall-spinner think-summary-spinner"></span>
-                {{ streamThinkingActive ? 'Thinking…' : 'Thought process' }}
+                {{ streamThinkingActive ? 'Thinking…' : 'Thought for' }}
+                {{ thinkingSeconds() }}s
               </summary>
               <div class="think-content" v-html="streamingThinkHtml"></div>
             </details>
@@ -2390,6 +2396,11 @@ async function pollStreamChunksOnce() {
         gotNewChunks = true
         continue
       }
+      if (chunk.kind === 'thinking') {
+        appendThinking(chunk.delta)
+        gotNewChunks = true
+        continue
+      }
       if (chunk.delta) {
         appendToTypewriter(chunk.delta)
         gotNewChunks = true
@@ -2493,6 +2504,7 @@ function finishStreaming(error?: string | null) {
     const rowArrived = last?.role === 'assistant' && last.messageId !== lastRowIdBefore
     if (rowArrived || attempts >= 10) {
       window.clearInterval(swapTimer)
+      archiveThinking(last?.messageId)
       streamingText.value = ''
       streamingHtml.value = ''
       streamingThinkHtml.value = ''
@@ -2517,7 +2529,9 @@ function finishStreaming(error?: string | null) {
  * still being typed below. The stored row is the authority: as soon as it
  * covers what is on screen, the bubble has nothing left to say.
  */
-function settleStreamIfPersisted(rows: Array<{ role: string; content?: string | null }>) {
+function settleStreamIfPersisted(
+  rows: Array<{ role: string; content?: string | null; messageId?: number }>,
+) {
   if (!streamingActive.value || !streamPollSession) return
   const last = rows[rows.length - 1]
   if (!last || last.role !== 'assistant') return
@@ -2529,6 +2543,7 @@ function settleStreamIfPersisted(rows: Array<{ role: string; content?: string | 
   const covered = stored.length > 0 && typed.length > 0 &&
     stored.length >= typed.length && stored.startsWith(typed)
   if (typed.length === 0 || stored.length === 0 || !covered) return
+  archiveThinking(last.messageId)
   targetText = ''
   streamingChunkCount.value = 0
   stopTypewriter()
@@ -2540,6 +2555,9 @@ function settleStreamIfPersisted(rows: Array<{ role: string; content?: string | 
 
 // ---- typewriter animation ----------------------------------------
 function appendToTypewriter(delta: string) {
+  if (thinkingStartedAt.value && thinkingEndedAt.value === 0) {
+    thinkingEndedAt.value = Date.now()
+  }
   targetText += delta
   ensureTypewriter()
 }
@@ -2565,6 +2583,49 @@ const streamingThinkHtml = ref('')
 // True while the opening think tag has no closing tag yet.
 const streamThinkingActive = ref(false)
 
+/**
+ * Reasoning the provider streams on its own channel (OpenAI-compatible
+ * `reasoning_content`), kept apart from the answer text.
+ *
+ * A thinking model can spend minutes here before its first answer token, so the reader
+ * needs to see it working — and the words must never be parsed as an answer.
+ */
+let thinkingRaw = ''
+const thinkingStartedAt = ref(0)
+const thinkingEndedAt = ref(0)
+/** Reasoning kept for a stored message, as rendered HTML plus how long it took. */
+const thinkingByMessage = reactive<Record<number, { html: string; ms: number }>>({})
+
+function thinkingSeconds(): number {
+  if (!thinkingStartedAt.value) return 0
+  const end = thinkingEndedAt.value || Date.now()
+  return Math.max(0, Math.round((end - thinkingStartedAt.value) / 1000))
+}
+
+function appendThinking(delta: string) {
+  if (!thinkingStartedAt.value) thinkingStartedAt.value = Date.now()
+  thinkingEndedAt.value = 0
+  thinkingRaw += delta
+  scheduleStreamingRender()
+}
+
+/** Moves the reasoning onto the stored message and clears the live box. */
+function archiveThinking(messageId: number | undefined) {
+  if (messageId != null && thinkingRaw.trim().length > 0) {
+    thinkingByMessage[messageId] = {
+      html: renderMarkdown(thinkingRaw),
+      ms: thinkingEndedAt.value
+        ? thinkingEndedAt.value - thinkingStartedAt.value
+        : Date.now() - thinkingStartedAt.value,
+    }
+  }
+  thinkingRaw = ''
+  thinkingStartedAt.value = 0
+  thinkingEndedAt.value = 0
+  streamingThinkHtml.value = ''
+  streamThinkingActive.value = false
+}
+
 let streamingRenderTimer: number | null = null
 
 /**
@@ -2589,8 +2650,12 @@ function splitThinkBlock(text: string): { think: string; body: string; inProgres
 
 function renderStreamingNow() {
   const { think, body, inProgress } = splitThinkBlock(streamingText.value)
-  streamThinkingActive.value = inProgress
-  streamingThinkHtml.value = think ? renderMarkdown(think) : ''
+  // A provider with a reasoning channel fills the think buffer directly; models that
+  // inline <think> tags keep working through the split above.
+  const reasoning = thinkingRaw.trim().length > 0 ? thinkingRaw : think
+  const stillThinking = reasoning.length > 0 && thinkingEndedAt.value === 0
+  streamThinkingActive.value = stillThinking || inProgress
+  streamingThinkHtml.value = reasoning ? renderMarkdown(reasoning) : ''
   streamingHtml.value = body ? renderMarkdown(body) : ''
 }
 
@@ -4075,18 +4140,18 @@ watch(
    distinct from the actual answer body. */
 .think-details {
   margin: 0 0 8px;
-  padding: 10px 14px;
-  border: 1px solid #e3e0d5;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--akiba-chat-surface-alt) 55%, transparent);
+  padding: 8px 12px;
+  border: 1px solid var(--akiba-chat-border, #333346);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--akiba-chat-surface-alt, #24243a) 60%, transparent);
 }
 .think-summary {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #8a8577;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
   cursor: pointer;
   user-select: none;
   list-style: none;
@@ -4102,10 +4167,10 @@ watch(
   flex-shrink: 0;
 }
 .think-content {
-  margin-top: 8px;
-  font-size: 12.5px;
-  line-height: 1.55;
-  color: #8a8577;
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 320px;
