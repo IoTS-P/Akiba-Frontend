@@ -420,9 +420,8 @@
               </summary>
               <div class="think-content" v-html="streamingThinkHtml"></div>
             </details>
-            <!-- Rendered markdown (throttled ~150 ms behind the
-                 typewriter). -->
-            <div v-if="streamingHtml" class="content streaming-live-content" v-html="streamingHtml"></div>
+            <!-- The answer itself is the streaming row in the list below: rendering it
+                 here too made the last message grow in two places at once. -->
             <!-- One-shot interrupted marker: a separate element (NOT
                  text appended to the bubble), so the 1 s poll cannot
                  spam it. -->
@@ -2483,6 +2482,11 @@ function finishStreaming(error?: string | null) {
   // for the next status poll to say so left a spinner and a disabled Send button for
   // up to three seconds after the last token.
   streamTurnOver.value = true
+  // The turn is over: the calls it made are in the transcript now, and a card that
+  // outlives its turn reads as work still in progress.
+  liveTools.value = []
+  stoppingTools.value = new Set()
+  stopClock()
   void refreshActiveStatus()
   const finalText = targetText
   const lastRowIdBefore = messages.value[messages.value.length - 1]?.messageId
