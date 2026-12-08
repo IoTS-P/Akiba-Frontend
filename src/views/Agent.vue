@@ -195,11 +195,9 @@
                  indicator is rendered once below the message list,
                  next to the streaming bubble. -->
             <template v-else>
-            <details v-if="thinkingByMessage[m.messageId]" class="think-details">
-              <summary class="think-summary">
-                Thought for {{ Math.round(thinkingByMessage[m.messageId].ms / 1000) }}s
-              </summary>
-              <div class="think-content" v-html="thinkingByMessage[m.messageId].html"></div>
+            <details v-if="thinkingFor(m)" class="think-details">
+              <summary class="think-summary">{{ thinkingFor(m)!.label }}</summary>
+              <div class="think-content" v-html="thinkingFor(m)!.html"></div>
             </details>
             <div class="msg-header">
               <span class="role">{{ roleLabel(m) }}</span>
@@ -2593,8 +2591,33 @@ const streamThinkingActive = ref(false)
 let thinkingRaw = ''
 const thinkingStartedAt = ref(0)
 const thinkingEndedAt = ref(0)
-/** Reasoning kept for a stored message, as rendered HTML plus how long it took. */
+/** Reasoning kept for a message, as rendered HTML plus how long it took. */
 const thinkingByMessage = reactive<Record<number, { html: string; ms: number }>>({})
+
+/** Rendered form of reasoning that came back with a stored message, per message id. */
+const storedThinkingHtml = new Map<number, string>()
+
+/**
+ * What to show above a message: the live copy when this page watched the turn, or the
+ * reasoning the row itself carries after a reload.
+ */
+function thinkingFor(m: {
+  messageId: number
+  thinking?: string | null
+}): { html: string; label: string } | null {
+  const live = thinkingByMessage[m.messageId]
+  if (live) {
+    return { html: live.html, label: `Thought for ${Math.round(live.ms / 1000)}s` }
+  }
+  const stored = typeof m.thinking === 'string' ? m.thinking.trim() : ''
+  if (!stored) return null
+  let html = storedThinkingHtml.get(m.messageId)
+  if (html == null) {
+    html = renderMarkdown(stored)
+    storedThinkingHtml.set(m.messageId, html)
+  }
+  return { html, label: 'Thought process' }
+}
 
 function thinkingSeconds(): number {
   if (!thinkingStartedAt.value) return 0
