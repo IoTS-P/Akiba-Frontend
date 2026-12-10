@@ -359,6 +359,17 @@ export const agentApi = {
 
   listAgentProfiles: () => api.get<{ profiles: AgentProfileSummary[] }>('/agent/profiles'),
 
+  /** One profile in full, meta included, for editing without switching the conversation. */
+  getAgentProfile: (assetId: string) =>
+    api.get<{
+      assetId: string
+      name: string
+      description: string
+      body: string
+      meta: Record<string, any>
+      updatedAt?: string | null
+    }>(`/agent/profiles/${assetId}`),
+
   deleteAgentProfile: (assetId: string) =>
     api.delete<{ deleted: number }>(`/agent/profiles/${assetId}`),
 

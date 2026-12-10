@@ -41,27 +41,39 @@
 
     <div v-if="scope === 'conversation'" class="settings-profile-bar">
       <span class="settings-profile-label">Profile</span>
-      <select
-        v-model="pendingProfileId"
-        class="settings-profile-select"
-        title="Which profile this conversation runs on"
-      >
+      <select v-model="pickerValue" class="settings-profile-select" @change="onPick">
         <option value="">Built-in default</option>
         <option v-for="item in profiles" :key="item.assetId" :value="item.assetId">{{ item.name }}</option>
       </select>
       <button
-        v-if="pendingProfileId !== (profileId ?? '')"
+        v-if="editingElsewhere"
         type="button"
         class="settings-btn"
         :disabled="switching"
+        title="Run this conversation on the profile you are looking at"
         @click="applySwitch"
-      >{{ switching ? 'Switching…' : 'Switch' }}</button>
+      >{{ switching ? 'Switching…' : 'Use in this conversation' }}</button>
       <button type="button" class="settings-btn ghost" @click="startNew">New</button>
-      <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="duplicateProfile">Duplicate</button>
-      <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="deleteProfile">Delete</button>
-      <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="exportProfile">Export</button>
+      <button type="button" class="settings-btn ghost" :disabled="!editTarget" @click="duplicateProfile">Duplicate</button>
+      <button type="button" class="settings-btn ghost" :disabled="!editTarget" @click="deleteProfile">Delete</button>
+      <button type="button" class="settings-btn ghost" :disabled="!editTarget" @click="exportProfile">Export</button>
       <button type="button" class="settings-btn ghost" @click="pickImport">Import</button>
       <input ref="importInput" type="file" accept=".json,application/json" class="settings-file" @change="onImportFile" />
+    </div>
+
+    <!-- The panel looks at one profile while the conversation runs another; saying so is
+         cheaper than letting the reader wonder which ticks are in force. -->
+    <div v-if="scope === 'conversation' && editingElsewhere" class="settings-scope-note">
+      Editing <strong>{{ editName }}</strong>. This conversation runs on <strong>{{ boundName }}</strong>.
+    </div>
+
+    <!-- A pick that would throw away ticks waits here instead of discarding them. -->
+    <div v-if="pendingPick !== null" class="settings-profile-bar">
+      <span class="settings-profile-label">Unsaved</span>
+      <span class="settings-status">Save your changes to '{{ editName }}' first?</span>
+      <button type="button" class="settings-btn" @click="resolvePick('save')">Save and open</button>
+      <button type="button" class="settings-btn ghost" @click="resolvePick('discard')">Discard</button>
+      <button type="button" class="settings-btn ghost" @click="resolvePick('cancel')">Cancel</button>
     </div>
 
     <div v-if="naming" class="settings-profile-bar">
@@ -93,7 +105,7 @@
       </nav>
 
       <section class="settings-content">
-        <div v-if="loading" class="settings-note">Loading…</div>
+        <div v-if="loading || loadingProfile" class="settings-note">Loading…</div>
         <div v-else-if="error" class="settings-note error">{{ error }}</div>
 
         <template v-else>
@@ -232,11 +244,11 @@ import { note } from '@/stores/notices'
 import type { AgentCapabilities, AgentProfileSummary } from '@/types'
 
 /**
- * What this conversation can use: the tools the build offers, the skills it may follow, the
- * scripts it may run, and the limits it cannot change.
+ * What a conversation can use, and what a saved profile allows.
  *
- * Read-only on purpose. The panel is where an agent profile will be edited; showing the real
- * lists first means the editable version can be judged against the truth.
+ * Editing and running are separate: the picker chooses which profile to look at, and the
+ * conversation keeps running on its own until "Use in this conversation" is pressed. That is
+ * what lets a profile be tuned without committing this conversation to it.
  */
 const props = defineProps<{
   modelName?: string | null
@@ -249,7 +261,7 @@ const props = defineProps<{
 defineEmits<{ close: [] }>()
 
 const capabilities = ref<AgentCapabilities>({
-  profile: { assetId: null, name: 'Built-in default', toolsAllow: [], skillsAllow: [], scriptsAllow: [] },
+  profile: { assetId: null, name: 'Built-in default', toolsAllow: null, skillsAllow: null, scriptsAllow: null },
   tools: [],
   skills: [],
   scripts: [],
@@ -259,37 +271,31 @@ const loading = ref(true)
 const error = ref('')
 const active = ref<'overview' | 'tools' | 'skills' | 'scripts'>('overview')
 const scope = ref<'conversation' | 'defaults'>('conversation')
-
-const scopeSubtitle = computed(() =>
-  scope.value === 'conversation'
-    ? (props.modelName?.trim() || 'This conversation')
-    : 'For conversations created from now on',
-)
-const defaultModelLabel = computed(() =>
-  props.defaultModelName?.trim() || 'The default configured for this instance',
-)
-
-function selectScope(next: 'conversation' | 'defaults') {
-  scope.value = next
-  query.value = ''
-}
 const query = ref('')
 
-/** What the conversation may use, as checkboxes the reader can change. */
+/** Ticks for the profile being looked at, not necessarily the one running. */
 const enabledTools = ref(new Set<string>())
 const enabledSkills = ref(new Set<string>())
-const profileName = ref('')
-const profileId = ref<string | null>(null)
+
+/** What the conversation runs on. */
+const boundId = ref<string | null>(null)
+const boundName = ref('Built-in default')
+
+/** What the panel is showing and editing; '' is the built-in default. */
+const editTarget = ref('')
+const editName = ref('Built-in default')
+const pickerValue = ref('')
+/** Set when a pick has to wait for the unsaved-changes question. */
+const pendingPick = ref<string | null>(null)
+
 const dirty = ref(false)
 const saving = ref(false)
+const switching = ref(false)
+const loadingProfile = ref(false)
 const status = ref('')
 const statusIsError = ref(false)
 
-/** Every saved profile, for the picker. */
 const profiles = ref<AgentProfileSummary[]>([])
-/** What the picker shows; it differs from [profileId] until Switch is pressed. */
-const pendingProfileId = ref('')
-const switching = ref(false)
 const naming = ref(false)
 const newName = ref('')
 const importInput = ref<HTMLInputElement | null>(null)
@@ -298,6 +304,16 @@ const modelLabel = computed(() => props.modelName?.trim() || 'No model recorded 
 const contextLabel = computed(() =>
   props.contextLength ? `${props.contextLength.toLocaleString()} tokens` : '',
 )
+const scopeSubtitle = computed(() =>
+  scope.value === 'conversation'
+    ? (props.modelName?.trim() || 'This conversation')
+    : 'For conversations created from now on',
+)
+const defaultModelLabel = computed(() =>
+  props.defaultModelName?.trim() || 'The default configured for this instance',
+)
+/** True when the panel is looking at a profile the conversation is not running on. */
+const editingElsewhere = computed(() => editTarget.value !== (boundId.value ?? ''))
 
 const sections = computed(() => [
   { id: 'overview' as const, label: 'Overview', count: null as number | null },
@@ -329,32 +345,9 @@ const filteredScripts = computed(() => {
   )
 })
 
-/**
- * Loads the catalogue and the profile in force.
- *
- * The lists come back marked with what is enabled, which is also how the checkboxes start:
- * the panel must show what the agent can actually do now, not a guess at it.
- */
-async function load() {
-  error.value = ''
-  try {
-    const response = await agentApi.getAgentCapabilities(props.sessionId)
-    capabilities.value = response.data
-    profileId.value = response.data.profile?.assetId ?? null
-    profileName.value = response.data.profile?.name ?? 'Built-in default'
-    pendingProfileId.value = profileId.value ?? ''
-    if (response.data.profileError) {
-      statusIsError.value = true
-      status.value = response.data.profileError
-    }
-    enabledTools.value = new Set(response.data.tools.filter((t) => t.enabled).map((t) => t.name))
-    enabledSkills.value = new Set(response.data.skills.filter((s) => s.enabled).map((s) => s.id))
-    dirty.value = false
-  } catch (e: any) {
-    error.value = e?.response?.data?.error || e?.message || 'Could not load what the agent can use.'
-  } finally {
-    loading.value = false
-  }
+function selectScope(next: 'conversation' | 'defaults') {
+  scope.value = next
+  query.value = ''
 }
 
 function toggleTool(name: string) {
@@ -375,17 +368,92 @@ function toggleSkill(id: string) {
   status.value = ''
 }
 
+/** Everything the build offers, which is what the built-in default allows. */
+function enableEverything() {
+  enabledTools.value = new Set(capabilities.value.tools.map((tool) => tool.name))
+  enabledSkills.value = new Set(capabilities.value.skills.map((skill) => skill.id))
+}
+
+/** Reads one profile's allow lists, or everything for the built-in default. */
+async function applyProfile(assetId: string | null) {
+  if (!assetId) {
+    editName.value = 'Built-in default'
+    enableEverything()
+    return
+  }
+  const response = await agentApi.getAgentProfile(assetId)
+  const meta = (response.data.meta ?? {}) as Record<string, any>
+  editName.value = response.data.name || 'profile'
+  const allowOf = (key: string): string[] | null => {
+    const list = meta?.[key]?.allow
+    return Array.isArray(list) ? list : null
+  }
+  const tools = allowOf('tools')
+  const skills = allowOf('skills')
+  enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
+  enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
+}
+
+/** Shows another profile without touching what the conversation runs on. */
+async function gotoProfile(target: string) {
+  loadingProfile.value = true
+  status.value = ''
+  statusIsError.value = false
+  try {
+    await applyProfile(target || null)
+    editTarget.value = target
+    pickerValue.value = target
+    dirty.value = false
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not open that profile.'
+    pickerValue.value = editTarget.value
+  } finally {
+    loadingProfile.value = false
+  }
+}
+
+/** Choosing in the list is not a switch; unsaved ticks get asked about first. */
+function onPick(event: Event) {
+  const next = (event.target as HTMLSelectElement).value
+  pickerValue.value = next
+  if (next === editTarget.value) return
+  if (dirty.value) {
+    pendingPick.value = next
+    return
+  }
+  void gotoProfile(next)
+}
+
+async function resolvePick(choice: 'save' | 'discard' | 'cancel') {
+  const next = pendingPick.value
+  pendingPick.value = null
+  if (next === null) return
+  if (choice === 'cancel') {
+    pickerValue.value = editTarget.value
+    return
+  }
+  if (choice === 'save') {
+    await save()
+    if (dirty.value) {
+      // The save failed; staying put is the honest thing to do.
+      pickerValue.value = editTarget.value
+      return
+    }
+  }
+  await gotoProfile(next)
+}
+
 function reset() {
-  void load()
+  void gotoProfile(editTarget.value)
   status.value = ''
 }
 
 /**
- * Saves the checked sets as the conversation's profile.
+ * Writes the ticks to the profile being edited.
  *
- * A conversation on the built-in default has no row to edit, so the first save writes a copy
- * and points the conversation at it — changing the default would change every other
- * conversation that has never chosen one.
+ * The built-in default cannot be edited — every conversation that never chose a profile uses
+ * it — so saving on it writes a copy and hands this conversation to that copy.
  */
 async function save() {
   saving.value = true
@@ -396,15 +464,22 @@ async function save() {
       tools: { allow: [...enabledTools.value].sort() },
       skills: { allow: [...enabledSkills.value].sort() },
     }
-    const name = profileId.value ? profileName.value : `${profileName.value} (copy)`
-    const saved = await agentApi.saveAgentProfile({ assetId: profileId.value, name, meta })
-    profileId.value = saved.data.assetId
-    profileName.value = saved.data.name
-    if (props.sessionId) {
-      await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
+    if (!editTarget.value) {
+      const saved = await agentApi.saveAgentProfile({ name: `${editName.value} (copy)`, meta })
+      await loadProfiles()
+      await gotoProfile(saved.data.assetId)
+      if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
+      await reloadBinding()
+      status.value = `Saved as '${saved.data.name}' — this conversation now uses it.`
+      return
     }
+    const saved = await agentApi.saveAgentProfile({ assetId: editTarget.value, name: editName.value, meta })
+    editName.value = saved.data.name
+    await loadProfiles()
     dirty.value = false
-    status.value = 'Saved — applies from the next turn.'
+    status.value = editingElsewhere.value
+      ? "Saved — this conversation keeps using its own profile until you switch."
+      : 'Saved — applies from the next turn.'
   } catch (e: any) {
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not save the profile.'
@@ -422,30 +497,30 @@ async function loadProfiles() {
   }
 }
 
-/**
- * Point the conversation at the profile the picker shows.
- *
- * Choosing in the list changes nothing by itself: a switch is a real change of what the agent
- * may do, and unsaved ticks would be lost with it, so the reader confirms both.
- */
-async function applySwitch() {
-  const next = pendingProfileId.value
-  if (!props.sessionId) return
-  if (dirty.value && !window.confirm('The unsaved ticks will be lost. Switch anyway?')) {
-    pendingProfileId.value = profileId.value ?? ''
-    return
+/** Re-reads which profile the conversation runs on, without touching the edit target. */
+async function reloadBinding() {
+  try {
+    const response = await agentApi.getAgentCapabilities(props.sessionId)
+    boundId.value = response.data.profile?.assetId ?? null
+    boundName.value = response.data.profile?.name ?? 'Built-in default'
+  } catch {
+    /* the button state stays as it was */
   }
+}
+
+/** Hands the conversation to the profile being looked at. */
+async function applySwitch() {
+  if (!props.sessionId) return
   switching.value = true
   status.value = ''
   statusIsError.value = false
   try {
-    await agentApi.updateSession(props.sessionId, { profileId: next })
-    await Promise.all([load(), loadProfiles()])
-    const label = next ? (profiles.value.find((p) => p.assetId === next)?.name ?? 'profile') : 'Built-in default'
-    status.value = `Switched to '${label}' — applies from the next turn.`
-    note('ok', `Agent profile switched to '${label}'.`)
+    await agentApi.updateSession(props.sessionId, { profileId: editTarget.value })
+    boundId.value = editTarget.value || null
+    boundName.value = editName.value
+    status.value = `This conversation now uses '${editName.value}' — from the next turn.`
+    note('ok', `Agent profile switched to '${editName.value}'.`)
   } catch (e: any) {
-    pendingProfileId.value = profileId.value ?? ''
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not switch profile.'
     note('error', `Switching the agent profile failed: ${status.value}`)
@@ -459,25 +534,21 @@ function startNew() {
   naming.value = true
 }
 
-/** Creates a profile: from the ticked boxes, or as a copy of the one in force. */
-async function createProfile(name: string) {
-  const meta: Record<string, unknown> = {
-    tools: { allow: [...enabledTools.value].sort() },
-    skills: { allow: [...enabledSkills.value].sort() },
-  }
-  const saved = await agentApi.saveAgentProfile({ name, meta })
-  if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
-  await Promise.all([load(), loadProfiles()])
-  statusIsError.value = false
-  status.value = `Created '${saved.data.name}' — applies from the next turn.`
-}
-
 async function commitNew() {
   const name = newName.value.trim()
   if (!name) return
   naming.value = false
   try {
-    await createProfile(name)
+    const saved = await agentApi.saveAgentProfile({
+      name,
+      meta: {
+        tools: { allow: [...enabledTools.value].sort() },
+        skills: { allow: [...enabledSkills.value].sort() },
+      },
+    })
+    await loadProfiles()
+    await gotoProfile(saved.data.assetId)
+    status.value = `Created '${saved.data.name}'. Press "Use in this conversation" to run on it.`
   } catch (e: any) {
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not create the profile.'
@@ -485,9 +556,18 @@ async function commitNew() {
 }
 
 async function duplicateProfile() {
-  const name = `${profileName.value} (copy)`
+  if (!editTarget.value) return
   try {
-    await createProfile(name)
+    const saved = await agentApi.saveAgentProfile({
+      name: `${editName.value} (copy)`,
+      meta: {
+        tools: { allow: [...enabledTools.value].sort() },
+        skills: { allow: [...enabledSkills.value].sort() },
+      },
+    })
+    await loadProfiles()
+    await gotoProfile(saved.data.assetId)
+    status.value = `Duplicated as '${saved.data.name}'.`
   } catch (e: any) {
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not duplicate the profile.'
@@ -495,31 +575,37 @@ async function duplicateProfile() {
 }
 
 async function deleteProfile() {
-  if (!profileId.value || !props.sessionId) return
-  if (!window.confirm(`Delete the profile '${profileName.value}'? The conversation goes back to the built-in default.`)) return
-  const doomed = profileId.value
+  if (!editTarget.value) return
+  const doomed = editTarget.value
+  const doomedName = editName.value
+  if (!window.confirm(`Delete the profile '${doomedName}'?`)) return
   try {
     await agentApi.deleteAgentProfile(doomed)
-    await agentApi.updateSession(props.sessionId, { profileId: '' })
-    await Promise.all([load(), loadProfiles()])
+    if (boundId.value === doomed && props.sessionId) {
+      await agentApi.updateSession(props.sessionId, { profileId: '' })
+      boundId.value = null
+      boundName.value = 'Built-in default'
+    }
+    await loadProfiles()
+    await gotoProfile('')
+    status.value = `Deleted '${doomedName}'.`
     statusIsError.value = false
-    status.value = `Deleted '${profileName.value}' — the conversation is back on the built-in default.`
   } catch (e: any) {
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not delete the profile.'
   }
 }
 
-/** Downloads the profile as a file another instance can import. */
+/** Downloads the profile being edited as a file another instance can import. */
 async function exportProfile() {
-  if (!profileId.value) return
+  if (!editTarget.value) return
   try {
-    const response = await agentApi.exportAgentProfile(profileId.value)
+    const response = await agentApi.exportAgentProfile(editTarget.value)
     const blob = new Blob([JSON.stringify(response.data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
-    link.download = `${profileName.value.replace(/[^a-zA-Z0-9._-]/g, '-')}.profile.json`
+    link.download = `${editName.value.replace(/[^a-zA-Z0-9._-]/g, '-')}.profile.json`
     link.click()
     URL.revokeObjectURL(url)
   } catch (e: any) {
@@ -549,19 +635,40 @@ async function onImportFile(event: Event) {
       if (!suggestion) throw e
       response = await agentApi.importAgentProfile({ profile: document, name: suggestion })
     }
-    if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: response.data.assetId })
-    await Promise.all([load(), loadProfiles()])
+    await loadProfiles()
+    await gotoProfile(response.data.assetId)
+    status.value = `Imported '${response.data.name}'. Press "Use in this conversation" to run on it.`
     statusIsError.value = false
-    status.value = `Imported '${response.data.name}' — applies from the next turn.`
   } catch (e: any) {
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not import that file.'
   }
 }
 
-// The panel can be opened before a conversation is chosen (a refresh lands on an empty
-// page); without this it would keep showing the default profile for the session picked
-// afterwards, and every save would copy the default instead of editing that session's own.
+/** Loads the catalogue and opens the profile the conversation runs on. */
+async function load() {
+  error.value = ''
+  loadingProfile.value = true
+  try {
+    const response = await agentApi.getAgentCapabilities(props.sessionId)
+    capabilities.value = response.data
+    boundId.value = response.data.profile?.assetId ?? null
+    boundName.value = response.data.profile?.name ?? 'Built-in default'
+    if (response.data.profileError) {
+      statusIsError.value = true
+      status.value = response.data.profileError
+    }
+    await gotoProfile(boundId.value ?? '')
+  } catch (e: any) {
+    error.value = e?.response?.data?.error || e?.message || 'Could not load what the agent can use.'
+  } finally {
+    loading.value = false
+    loadingProfile.value = false
+  }
+}
+
+// The panel can be opened before a conversation is chosen; without this it would keep showing
+// the previous conversation's profile, and every save would write to the wrong one.
 watch(
   () => props.sessionId,
   () => {

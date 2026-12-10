@@ -360,9 +360,10 @@ export interface AgentCapabilityLimit {
 export interface AgentCapabilityProfile {
   assetId: string | null
   name: string
-  toolsAllow: string[]
-  skillsAllow: string[]
-  scriptsAllow: string[]
+  /** Null means no restriction; an empty array means nothing is allowed. */
+  toolsAllow: string[] | null
+  skillsAllow: string[] | null
+  scriptsAllow: string[] | null
 }
 
 export interface AgentCapabilities {
