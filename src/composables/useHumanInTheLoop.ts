@@ -69,14 +69,28 @@ function stopPolling() {
   pollInterval = null
 }
 
+/** Drops one entry without waiting for the poll to agree. */
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...map }
+  delete next[key]
+  return next
+}
+
+/**
+ * Answering must feel immediate. The server drops the prompt as soon as the answer is
+ * delivered, but the screen only learns that on the next poll, so the click used to hang for
+ * up to three seconds. The entry leaves at once and comes back only if the call fails.
+ */
 async function approve(sessionId?: string) {
   const target = sessionId ?? Object.keys(confirmations.value)[0]
   if (!target || busy.value[target]) return
+  const before = confirmations.value[target]
+  confirmations.value = without(confirmations.value, target)
   busy.value = { ...busy.value, [target]: true }
   try {
     await agentApi.respondConfirmation(target, true)
   } catch {
-    /* the next poll shows the request still there */
+    if (before) confirmations.value = { ...confirmations.value, [target]: before }
   } finally {
     busy.value = { ...busy.value, [target]: false }
   }
@@ -85,28 +99,32 @@ async function approve(sessionId?: string) {
 async function deny(sessionId?: string) {
   const target = sessionId ?? Object.keys(confirmations.value)[0]
   if (!target || busy.value[target]) return
+  const before = confirmations.value[target]
+  confirmations.value = without(confirmations.value, target)
   busy.value = { ...busy.value, [target]: true }
   try {
     await agentApi.respondConfirmation(target, false)
   } catch {
-    /* ignore */
+    if (before) confirmations.value = { ...confirmations.value, [target]: before }
   } finally {
     busy.value = { ...busy.value, [target]: false }
   }
 }
 
 async function respondChoice(
-  answer: string | null,
+  reply: string | null,
   cancelled: boolean,
   sessionId?: string,
 ) {
   const target = sessionId ?? Object.keys(choices.value)[0]
   if (!target || busy.value[target]) return
+  const before = choices.value[target]
+  choices.value = without(choices.value, target)
   busy.value = { ...busy.value, [target]: true }
   try {
-    await agentApi.respondUserChoice(target, answer, cancelled)
+    await agentApi.respondUserChoice(target, reply, cancelled)
   } catch {
-    /* ignore */
+    if (before) choices.value = { ...choices.value, [target]: before }
   } finally {
     busy.value = { ...busy.value, [target]: false }
   }
