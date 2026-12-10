@@ -372,3 +372,12 @@ export interface AgentCapabilities {
   scripts: AgentCapabilityScript[]
   limits: AgentCapabilityLimit[]
 }
+
+/** A saved profile, as the picker lists it. */
+export interface AgentProfileSummary {
+  assetId: string
+  name: string
+  description: string
+  meta: Record<string, unknown>
+  updatedAt?: string | null
+}

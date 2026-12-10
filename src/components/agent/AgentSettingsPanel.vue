@@ -39,6 +39,39 @@
       <span v-else class="settings-readonly">Read-only for now</span>
     </header>
 
+    <div v-if="scope === 'conversation'" class="settings-profile-bar">
+      <span class="settings-profile-label">Profile</span>
+      <select
+        class="settings-profile-select"
+        :value="profileId ?? ''"
+        :disabled="dirty"
+        :title="dirty ? 'Save or reset the ticks first' : 'Which profile this conversation runs on'"
+        @change="switchProfile"
+      >
+        <option value="">Built-in default</option>
+        <option v-for="item in profiles" :key="item.assetId" :value="item.assetId">{{ item.name }}</option>
+      </select>
+      <button type="button" class="settings-btn ghost" @click="startNew">New</button>
+      <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="duplicateProfile">Duplicate</button>
+      <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="deleteProfile">Delete</button>
+      <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="exportProfile">Export</button>
+      <button type="button" class="settings-btn ghost" @click="pickImport">Import</button>
+      <input ref="importInput" type="file" accept=".json,application/json" class="settings-file" @change="onImportFile" />
+    </div>
+
+    <div v-if="naming" class="settings-profile-bar">
+      <span class="settings-profile-label">Name</span>
+      <input
+        v-model="newName"
+        class="settings-search"
+        placeholder="Profile name"
+        @keyup.enter="commitNew"
+        @keyup.esc="naming = false"
+      />
+      <button type="button" class="settings-btn" :disabled="!newName.trim()" @click="commitNew">Create</button>
+      <button type="button" class="settings-btn ghost" @click="naming = false">Cancel</button>
+    </div>
+
     <div class="settings-body">
       <nav class="settings-sections">
         <button
@@ -190,7 +223,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { agentApi } from '@/services/api'
-import type { AgentCapabilities } from '@/types'
+import type { AgentCapabilities, AgentProfileSummary } from '@/types'
 
 /**
  * What this conversation can use: the tools the build offers, the skills it may follow, the
@@ -245,6 +278,12 @@ const dirty = ref(false)
 const saving = ref(false)
 const status = ref('')
 const statusIsError = ref(false)
+
+/** Every saved profile, for the picker. */
+const profiles = ref<AgentProfileSummary[]>([])
+const naming = ref(false)
+const newName = ref('')
+const importInput = ref<HTMLInputElement | null>(null)
 
 const modelLabel = computed(() => props.modelName?.trim() || 'No model recorded for this conversation')
 const contextLabel = computed(() =>
@@ -360,7 +399,139 @@ async function save() {
   }
 }
 
-onMounted(load)
+async function loadProfiles() {
+  try {
+    const response = await agentApi.listAgentProfiles()
+    profiles.value = response.data.profiles ?? []
+  } catch {
+    profiles.value = []
+  }
+}
+
+/** Point the conversation at another profile; an empty value is the built-in default. */
+async function switchProfile(event: Event) {
+  const next = (event.target as HTMLSelectElement).value
+  if (!props.sessionId) return
+  try {
+    await agentApi.updateSession(props.sessionId, { profileId: next })
+    await Promise.all([load(), loadProfiles()])
+    status.value = 'Switched — applies from the next turn.'
+    statusIsError.value = false
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not switch profile.'
+  }
+}
+
+function startNew() {
+  newName.value = ''
+  naming.value = true
+}
+
+/** Creates a profile: from the ticked boxes, or as a copy of the one in force. */
+async function createProfile(name: string) {
+  const meta: Record<string, unknown> = {
+    tools: { allow: [...enabledTools.value].sort() },
+    skills: { allow: [...enabledSkills.value].sort() },
+  }
+  const saved = await agentApi.saveAgentProfile({ name, meta })
+  if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
+  await Promise.all([load(), loadProfiles()])
+  statusIsError.value = false
+  status.value = `Created '${saved.data.name}' — applies from the next turn.`
+}
+
+async function commitNew() {
+  const name = newName.value.trim()
+  if (!name) return
+  naming.value = false
+  try {
+    await createProfile(name)
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not create the profile.'
+  }
+}
+
+async function duplicateProfile() {
+  const name = `${profileName.value} (copy)`
+  try {
+    await createProfile(name)
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not duplicate the profile.'
+  }
+}
+
+async function deleteProfile() {
+  if (!profileId.value || !props.sessionId) return
+  if (!window.confirm(`Delete the profile '${profileName.value}'? The conversation goes back to the built-in default.`)) return
+  const doomed = profileId.value
+  try {
+    await agentApi.deleteAgentProfile(doomed)
+    await agentApi.updateSession(props.sessionId, { profileId: '' })
+    await Promise.all([load(), loadProfiles()])
+    statusIsError.value = false
+    status.value = `Deleted '${profileName.value}' — the conversation is back on the built-in default.`
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not delete the profile.'
+  }
+}
+
+/** Downloads the profile as a file another instance can import. */
+async function exportProfile() {
+  if (!profileId.value) return
+  try {
+    const response = await agentApi.exportAgentProfile(profileId.value)
+    const blob = new Blob([JSON.stringify(response.data, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${profileName.value.replace(/[^a-zA-Z0-9._-]/g, '-')}.profile.json`
+    link.click()
+    URL.revokeObjectURL(url)
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not export the profile.'
+  }
+}
+
+function pickImport() {
+  importInput.value?.click()
+}
+
+/** Importing never overwrites: a taken name is retried with the server's suggestion. */
+async function onImportFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  try {
+    const document = JSON.parse(await file.text())
+    let response
+    try {
+      response = await agentApi.importAgentProfile({ profile: document })
+    } catch (e: any) {
+      if (e?.response?.status !== 409) throw e
+      const suggestion = e.response.data?.suggestion
+      if (!suggestion) throw e
+      response = await agentApi.importAgentProfile({ profile: document, name: suggestion })
+    }
+    if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: response.data.assetId })
+    await Promise.all([load(), loadProfiles()])
+    statusIsError.value = false
+    status.value = `Imported '${response.data.name}' — applies from the next turn.`
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not import that file.'
+  }
+}
+
+onMounted(() => {
+  void loadProfiles()
+  void load()
+})
 </script>
 
 <style scoped>
@@ -453,6 +624,34 @@ onMounted(load)
   border-left: 2px solid color-mix(in srgb, var(--akiba-info, #7fb0ff) 45%, transparent);
   padding: 4px 0 4px 9px;
   margin-bottom: 10px;
+}
+
+.settings-profile-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--akiba-border, #333346);
+  flex-wrap: wrap;
+}
+
+.settings-profile-label {
+  font-size: 11.5px;
+  color: var(--akiba-muted, #9aa3b8);
+}
+
+.settings-profile-select {
+  background: color-mix(in srgb, var(--akiba-text, #e6e9f5) 6%, transparent);
+  border: 1px solid var(--akiba-border, #333346);
+  border-radius: 6px;
+  color: var(--akiba-text, #e6e9f5);
+  font-size: 12px;
+  padding: 4px 8px;
+  max-width: 240px;
+}
+
+.settings-file {
+  display: none;
 }
 
 .settings-actions {

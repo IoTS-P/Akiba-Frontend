@@ -16,7 +16,8 @@ import type {
   ConversationMessage,
   PendingConfirmation,
   PendingUserChoice,
-  AgentCapabilities
+  AgentCapabilities,
+  AgentProfileSummary
 } from '@/types'
 
 const api = axios.create({
@@ -356,7 +357,18 @@ export const agentApi = {
     meta: Record<string, unknown>
   }) => api.post<{ assetId: string; name: string }>('/agent/profiles', payload),
 
-  listAgentProfiles: () => api.get<{ profiles: unknown[] }>('/agent/profiles'),
+  listAgentProfiles: () => api.get<{ profiles: AgentProfileSummary[] }>('/agent/profiles'),
+
+  deleteAgentProfile: (assetId: string) =>
+    api.delete<{ deleted: number }>(`/agent/profiles/${assetId}`),
+
+  /** The profile as a downloadable file. */
+  exportAgentProfile: (assetId: string) =>
+    api.get<Record<string, unknown>>(`/agent/profiles/${assetId}/export`),
+
+  /** Importing never overwrites: a taken name comes back as a 409 with a suggestion. */
+  importAgentProfile: (payload: { profile: Record<string, unknown>; name?: string }) =>
+    api.post<{ assetId: string; name: string }>('/agent/profiles/import', payload),
 
   listPendingConfirmations: () =>
     api.get<{ pending: Record<string, PendingConfirmation> }>(
