@@ -928,6 +928,16 @@ const selectedLlmConfig = ref('')
 const selectedLlmModel = ref('')
 const availableModels = ref<string[]>([])
 
+/**
+ * A click in the sidebar only changes the shared selection; the page used to wait for its
+ * message poll to notice, so the previous conversation stayed on screen for a tick or two and
+ * a session chosen before any poll had run never loaded at all. Selecting now loads here.
+ */
+watch(activeSessionId, (id) => {
+  if (!id || id === loadedSessionId) return
+  void selectSession(id)
+})
+
 // A fresh sign-in (or a server that forgot the last session) leaves the page mounted with
 // no instance selected: the first request has nowhere to go, and nothing re-mounted the
 // page afterwards, so the list stayed empty until the reader pressed refresh.
@@ -1775,7 +1785,11 @@ watch(showNewModal, (open) => {
   if (!open) clearNewSessionRequest()
 })
 
+/** The conversation whose messages are on screen; it stops the watcher below looping. */
+let loadedSessionId: string | null = null
+
 async function selectSession(id: string) {
+  loadedSessionId = id
   activeSessionId.value = id
   void hydrateCurrentProgram(id)
   errorMsg.value = ''
