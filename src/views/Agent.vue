@@ -595,6 +595,7 @@
       :model-name="sessionModelName"
       :context-length="contextLength"
       :default-model-name="availableModels[0] ?? ''"
+      :session-id="activeSessionId"
       @close="settingsOpen = false"
     />
 

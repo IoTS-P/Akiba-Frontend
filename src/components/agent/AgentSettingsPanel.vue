@@ -27,7 +27,16 @@
           @click="selectScope('defaults')"
         >Defaults</button>
       </div>
-      <span class="settings-readonly">Read-only for now</span>
+      <div v-if="scope === 'conversation'" class="settings-actions">
+        <button v-if="dirty" type="button" class="settings-btn ghost" :disabled="saving" @click="reset">
+          Reset
+        </button>
+        <button v-if="dirty" type="button" class="settings-btn" :disabled="saving" @click="save">
+          {{ saving ? 'Saving…' : 'Save' }}
+        </button>
+        <span v-else-if="status" class="settings-status" :class="{ error: statusIsError }">{{ status }}</span>
+      </div>
+      <span v-else class="settings-readonly">Read-only for now</span>
     </header>
 
     <div class="settings-body">
@@ -102,6 +111,13 @@
             <ul class="settings-list">
               <li v-for="tool in filteredTools" :key="tool.name" class="settings-row">
                 <div class="settings-row-head">
+                  <input
+                    class="settings-check"
+                    type="checkbox"
+                    :checked="enabledTools.has(tool.name)"
+                    :disabled="scope === 'defaults'"
+                    @change="toggleTool(tool.name)"
+                  />
                   <span class="settings-name mono">{{ tool.name }}</span>
                   <span class="settings-risk" :class="tool.risk">{{ tool.risk }}</span>
                 </div>
@@ -128,6 +144,13 @@
             <ul v-else class="settings-list">
               <li v-for="skill in filteredSkills" :key="skill.id" class="settings-row">
                 <div class="settings-row-head">
+                  <input
+                    class="settings-check"
+                    type="checkbox"
+                    :checked="enabledSkills.has(skill.id)"
+                    :disabled="scope === 'defaults'"
+                    @change="toggleSkill(skill.id)"
+                  />
                   <span class="settings-name mono">{{ skill.id }}</span>
                   <span class="settings-meta">{{ skill.files }} file{{ skill.files === 1 ? '' : 's' }}</span>
                 </div>
@@ -181,10 +204,18 @@ const props = defineProps<{
   contextLength?: number | null
   /** The model a new conversation is created with, for the defaults scope. */
   defaultModelName?: string | null
+  /** Conversation whose profile is being edited. */
+  sessionId?: string | null
 }>()
 defineEmits<{ close: [] }>()
 
-const capabilities = ref<AgentCapabilities>({ tools: [], skills: [], scripts: [], limits: [] })
+const capabilities = ref<AgentCapabilities>({
+  profile: { assetId: null, name: 'Built-in default', toolsAllow: [], skillsAllow: [], scriptsAllow: [] },
+  tools: [],
+  skills: [],
+  scripts: [],
+  limits: [],
+})
 const loading = ref(true)
 const error = ref('')
 const active = ref<'overview' | 'tools' | 'skills' | 'scripts'>('overview')
@@ -204,6 +235,16 @@ function selectScope(next: 'conversation' | 'defaults') {
   query.value = ''
 }
 const query = ref('')
+
+/** What the conversation may use, as checkboxes the reader can change. */
+const enabledTools = ref(new Set<string>())
+const enabledSkills = ref(new Set<string>())
+const profileName = ref('')
+const profileId = ref<string | null>(null)
+const dirty = ref(false)
+const saving = ref(false)
+const status = ref('')
+const statusIsError = ref(false)
 
 const modelLabel = computed(() => props.modelName?.trim() || 'No model recorded for this conversation')
 const contextLabel = computed(() =>
@@ -240,16 +281,86 @@ const filteredScripts = computed(() => {
   )
 })
 
-onMounted(async () => {
+/**
+ * Loads the catalogue and the profile in force.
+ *
+ * The lists come back marked with what is enabled, which is also how the checkboxes start:
+ * the panel must show what the agent can actually do now, not a guess at it.
+ */
+async function load() {
+  error.value = ''
   try {
-    const response = await agentApi.getAgentCapabilities()
+    const response = await agentApi.getAgentCapabilities(props.sessionId)
     capabilities.value = response.data
+    profileId.value = response.data.profile?.assetId ?? null
+    profileName.value = response.data.profile?.name ?? 'Built-in default'
+    enabledTools.value = new Set(response.data.tools.filter((t) => t.enabled).map((t) => t.name))
+    enabledSkills.value = new Set(response.data.skills.filter((s) => s.enabled).map((s) => s.id))
+    dirty.value = false
   } catch (e: any) {
     error.value = e?.response?.data?.error || e?.message || 'Could not load what the agent can use.'
   } finally {
     loading.value = false
   }
-})
+}
+
+function toggleTool(name: string) {
+  const next = new Set(enabledTools.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  enabledTools.value = next
+  dirty.value = true
+  status.value = ''
+}
+
+function toggleSkill(id: string) {
+  const next = new Set(enabledSkills.value)
+  if (next.has(id)) next.delete(id)
+  else next.add(id)
+  enabledSkills.value = next
+  dirty.value = true
+  status.value = ''
+}
+
+function reset() {
+  void load()
+  status.value = ''
+}
+
+/**
+ * Saves the checked sets as the conversation's profile.
+ *
+ * A conversation on the built-in default has no row to edit, so the first save writes a copy
+ * and points the conversation at it — changing the default would change every other
+ * conversation that has never chosen one.
+ */
+async function save() {
+  saving.value = true
+  status.value = ''
+  statusIsError.value = false
+  try {
+    const meta: Record<string, unknown> = {
+      tools: { allow: [...enabledTools.value].sort() },
+      skills: { allow: [...enabledSkills.value].sort() },
+    }
+    const name = profileId.value ? profileName.value : `${profileName.value} (copy)`
+    const saved = await agentApi.saveAgentProfile({ assetId: profileId.value, name, meta })
+    profileId.value = saved.data.assetId
+    profileName.value = saved.data.name
+    if (props.sessionId) {
+      await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
+    }
+    dirty.value = false
+    status.value = 'Saved — applies from the next turn.'
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not save the profile.'
+  } finally {
+    saving.value = false
+  }
+}
+
+onMounted(load)
 </script>
 
 <style scoped>
@@ -342,6 +453,50 @@ onMounted(async () => {
   border-left: 2px solid color-mix(in srgb, var(--akiba-info, #7fb0ff) 45%, transparent);
   padding: 4px 0 4px 9px;
   margin-bottom: 10px;
+}
+
+.settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.settings-btn {
+  background: color-mix(in srgb, var(--akiba-info, #7fb0ff) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--akiba-info, #7fb0ff) 45%, transparent);
+  border-radius: 6px;
+  color: var(--akiba-text, #e6e9f5);
+  font-size: 12px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.settings-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.settings-btn.ghost {
+  background: transparent;
+  border-color: var(--akiba-border, #333346);
+  color: var(--akiba-muted, #9aa3b8);
+}
+
+.settings-status {
+  font-size: 11.5px;
+  color: var(--akiba-success, #8bd18b);
+  max-width: 320px;
+}
+
+.settings-status.error {
+  color: var(--akiba-danger, #ff8f8f);
+}
+
+.settings-check {
+  margin: 0;
+  accent-color: var(--akiba-info, #7fb0ff);
+  cursor: pointer;
 }
 
 .settings-readonly {

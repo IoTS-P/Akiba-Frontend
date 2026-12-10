@@ -327,6 +327,8 @@ export interface AgentCapabilityTool {
   risk: string
   capabilities: string[]
   description: string
+  /** Whether the conversation's profile lets the model call it. */
+  enabled: boolean
 }
 
 /** A skill in the library the agent may follow. */
@@ -335,6 +337,7 @@ export interface AgentCapabilitySkill {
   name: string
   description: string
   files: number
+  enabled: boolean
 }
 
 /** A script in the shared library the agent may run again. */
@@ -343,6 +346,7 @@ export interface AgentCapabilityScript {
   name: string
   description: string
   language: string
+  enabled: boolean
 }
 
 /** A number the framework enforces on every turn; shown, not configured. */
@@ -352,7 +356,17 @@ export interface AgentCapabilityLimit {
   note: string
 }
 
+/** The profile a conversation runs on; every list empty means the built-in default. */
+export interface AgentCapabilityProfile {
+  assetId: string | null
+  name: string
+  toolsAllow: string[]
+  skillsAllow: string[]
+  scriptsAllow: string[]
+}
+
 export interface AgentCapabilities {
+  profile: AgentCapabilityProfile
   tools: AgentCapabilityTool[]
   skills: AgentCapabilitySkill[]
   scripts: AgentCapabilityScript[]

@@ -223,7 +223,12 @@ export const agentApi = {
   resume: (sessionId: string) =>
     api.post<{ status: string; sessionId: string }>(`/agent/sessions/${sessionId}/resume`),
   /** Rename a conversation or point it at another program. */
-  updateSession: (sessionId: string, patch: { sessionName?: string; programName?: string }) =>
+  updateSession: (sessionId: string, patch: {
+    sessionName?: string
+    programName?: string
+    /** Profile to run on; an empty string goes back to the built-in default. */
+    profileId?: string
+  }) =>
     api.patch<import('@/types').AgentSession>(`/agent/sessions/${sessionId}`, patch),
   /**
    * The programs this conversation has worked on, resolved against the project index.
@@ -338,8 +343,20 @@ export const agentApi = {
    * of which one the user is currently looking at.
    */
   /** What this build offers a conversation: tools, skills, scripts and enforced limits. */
-  getAgentCapabilities: () =>
-    api.get<AgentCapabilities>('/agent/capabilities'),
+  getAgentCapabilities: (sessionId?: string | null) =>
+    api.get<AgentCapabilities>('/agent/capabilities', {
+      params: sessionId ? { sessionId } : undefined,
+    }),
+
+  /** Save a profile, by id or by name; returns the id it ended up with. */
+  saveAgentProfile: (payload: {
+    assetId?: string | null
+    name: string
+    description?: string
+    meta: Record<string, unknown>
+  }) => api.post<{ assetId: string; name: string }>('/agent/profiles', payload),
+
+  listAgentProfiles: () => api.get<{ profiles: unknown[] }>('/agent/profiles'),
 
   listPendingConfirmations: () =>
     api.get<{ pending: Record<string, PendingConfirmation> }>(
