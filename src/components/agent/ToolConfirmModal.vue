@@ -1,5 +1,5 @@
 <template>
-  <div v-if="request" class="confirm-overlay" @click.self>
+  <div v-if="request" class="confirm-overlay" :class="{ inline }" @click.self>
     <div class="confirm-modal">
       <div class="confirm-header">
         <span class="confirm-icon">⚠️</span>
@@ -69,6 +69,11 @@ const props = defineProps<{
   request: (PendingConfirmation & { sessionId: string }) | null
   busy: boolean
   agentName?: string | null
+  /**
+   * Shown inside the conversation that asked, not over the whole app: several sessions can
+   * be waiting at once, and one centred dialog could only ever answer one of them.
+   */
+  inline?: boolean
 }>()
 
 const emit = defineEmits<{ approve: []; deny: [] }>()
@@ -130,6 +135,21 @@ function formatMinutes(seconds: number): string {
 }
 .muted.small { font-size: 13px; }
 /* ---- Tool confirmation modal ---- */
+.confirm-overlay.inline {
+  position: static;
+  inset: auto;
+  display: block;
+  padding: 0;
+  background: transparent;
+  z-index: auto;
+}
+
+.confirm-overlay.inline .confirm-modal {
+  max-width: none;
+  width: 100%;
+  margin: 0;
+}
+
 .confirm-overlay {
   position: fixed;
   top: 0; left: 0; right: 0; bottom: 0;

@@ -195,23 +195,9 @@
 
     </main>
 
-    <!-- Prompts from any session, shown wherever the reader happens to be: the agent
-         waiting for an answer does not know which page is on screen. -->
-    <ToolConfirmModal
-      :request="pendingConfirmation"
-      :busy="confirmationBusy"
-      :agent-name="confirmationName"
-      @approve="approve"
-      @deny="deny"
-    />
-
-    <UserChoiceModal
-      :request="pendingChoice"
-      :busy="choiceBusy"
-      :agent-name="choiceName"
-      @submit="respondChoice($event, false)"
-      @cancel="respondChoice(null, true)"
-    />
+    <!-- Prompts belong to their conversation and are answered there; several agents can
+         be waiting at once, and one shared dialog could only answer one of them. What the
+         shell keeps is the notice that somebody is waiting. -->
   </div>
 </template>
 
@@ -225,8 +211,6 @@ import { setActiveSession, requestNewSession } from '@/stores/agentSession'
 import SystemStatus from '@/components/SystemStatus.vue'
 import NoticeBar from '@/components/layout/NoticeBar.vue'
 import { askAttention, settle } from '@/stores/notices'
-import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
-import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
 import { useHumanInTheLoop } from '@/composables/useHumanInTheLoop'
 import { agentApi } from '@/services/api'
 import AgentSidebar from '@/components/sidebar/AgentSidebar.vue'
@@ -516,14 +500,9 @@ if (import.meta.env.DEV) {
  */
 const {
   pendingConfirmation,
-  confirmationBusy,
   pendingChoice,
-  choiceBusy,
   start: startHumanInTheLoop,
   stop: stopHumanInTheLoop,
-  approve,
-  deny,
-  respondChoice,
 } = useHumanInTheLoop()
 
 const confirmationName = ref('')

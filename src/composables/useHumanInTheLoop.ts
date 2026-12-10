@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { agentApi } from '@/services/api'
 import type { PendingConfirmation, PendingUserChoice } from '@/types'
 
@@ -6,122 +6,137 @@ import type { PendingConfirmation, PendingUserChoice } from '@/types'
 export const GLOBAL_CONFIRMATION_POLL_MS = 3000
 
 /**
- * Drains the backend's human-in-the-loop queues (tool confirmations and
- * ask_user_choice requests) for **all** sessions, not just the one on screen —
- * a sub-agent can be the one blocked. At most one prompt is shown at a time,
- * oldest first.
+ * Human-in-the-loop prompts for **all** sessions, not just the one on screen.
+ *
+ * A prompt belongs to the conversation that asked for it: several agents may be waiting at
+ * once, so they are kept per session and answered from inside that conversation. The
+ * sidebar notice only says that somebody is waiting.
+ *
+ * The state is module-level: the page that renders a box and the shell that counts them
+ * must read the same maps, and only one poller may run.
  */
+const confirmations = ref<Record<string, PendingConfirmation>>({})
+const choices = ref<Record<string, PendingUserChoice>>({})
+const busy = ref<Record<string, boolean>>({})
+
+let pollInterval: number | null = null
+
+/** The entry that has been waiting longest, with the session it belongs to. */
+function oldestEntry<T extends { createdAt: number }>(
+  map: Record<string, T>,
+): [string, T] | null {
+  let best: [string, T] | null = null
+  for (const [sessionId, entry] of Object.entries(map)) {
+    if (!best || entry.createdAt < best[1].createdAt) best = [sessionId, entry]
+  }
+  return best
+}
+
+/** The longest-waiting confirmation, for the notice that says somebody is blocked. */
+const pendingConfirmation = computed(() => {
+  const found = oldestEntry(confirmations.value)
+  return found ? { ...found[1], sessionId: found[0] } : null
+})
+const pendingChoice = computed(() => {
+  const found = oldestEntry(choices.value)
+  return found ? { ...found[1], sessionId: found[0] } : null
+})
+
+async function refresh() {
+  try {
+    const [confRes, choiceRes] = await Promise.all([
+      agentApi.listPendingConfirmations(),
+      agentApi.listPendingUserChoices()
+    ])
+    // The server is the authority: a prompt it no longer reports was answered
+    // elsewhere, timed out, or belongs to a turn that is gone.
+    confirmations.value = confRes.data.pending || {}
+    choices.value = choiceRes.data.pending || {}
+  } catch {
+    /* next tick retries */
+  }
+}
+
+function startPolling() {
+  if (pollInterval != null) return
+  void refresh()
+  pollInterval = window.setInterval(refresh, GLOBAL_CONFIRMATION_POLL_MS)
+}
+
+function stopPolling() {
+  if (pollInterval == null) return
+  clearInterval(pollInterval)
+  pollInterval = null
+}
+
+async function approve(sessionId?: string) {
+  const target = sessionId ?? Object.keys(confirmations.value)[0]
+  if (!target || busy.value[target]) return
+  busy.value = { ...busy.value, [target]: true }
+  try {
+    await agentApi.respondConfirmation(target, true)
+  } catch {
+    /* the next poll shows the request still there */
+  } finally {
+    busy.value = { ...busy.value, [target]: false }
+  }
+}
+
+async function deny(sessionId?: string) {
+  const target = sessionId ?? Object.keys(confirmations.value)[0]
+  if (!target || busy.value[target]) return
+  busy.value = { ...busy.value, [target]: true }
+  try {
+    await agentApi.respondConfirmation(target, false)
+  } catch {
+    /* ignore */
+  } finally {
+    busy.value = { ...busy.value, [target]: false }
+  }
+}
+
+async function respondChoice(
+  answer: string | null,
+  cancelled: boolean,
+  sessionId?: string,
+) {
+  const target = sessionId ?? Object.keys(choices.value)[0]
+  if (!target || busy.value[target]) return
+  busy.value = { ...busy.value, [target]: true }
+  try {
+    await agentApi.respondUserChoice(target, answer, cancelled)
+  } catch {
+    /* ignore */
+  } finally {
+    busy.value = { ...busy.value, [target]: false }
+  }
+}
+
 export function useHumanInTheLoop() {
-  const pendingConfirmation = ref<(PendingConfirmation & { sessionId: string }) | null>(null)
-  const confirmationBusy = ref(false)
-  const pendingChoice = ref<(PendingUserChoice & { sessionId: string }) | null>(null)
-  const choiceBusy = ref(false)
-
-  let pollInterval: number | null = null
-
-  async function refresh() {
-    try {
-      const [confRes, choiceRes] = await Promise.all([
-        agentApi.listPendingConfirmations(),
-        agentApi.listPendingUserChoices()
-      ])
-      const pendingConfs = confRes.data.pending || {}
-      const pendingChoices = choiceRes.data.pending || {}
-
-      // Close prompts the backend no longer reports (answered elsewhere or
-      // timed out); the per-session poll cannot see those.
-      if (pendingConfirmation.value && !(pendingConfirmation.value.sessionId in pendingConfs)) {
-        pendingConfirmation.value = null
-      }
-      if (pendingChoice.value && !(pendingChoice.value.sessionId in pendingChoices)) {
-        pendingChoice.value = null
-      }
-      if (pendingConfirmation.value || pendingChoice.value) return
-
-      const confEntries = Object.entries(pendingConfs)
-      const choiceEntries = Object.entries(pendingChoices)
-      let oldestConf: [string, PendingConfirmation] | null = null
-      for (const entry of confEntries) {
-        if (!oldestConf || entry[1].createdAt < oldestConf[1].createdAt) oldestConf = entry
-      }
-      let oldestChoice: [string, PendingUserChoice] | null = null
-      for (const entry of choiceEntries) {
-        if (!oldestChoice || entry[1].createdAt < oldestChoice[1].createdAt) oldestChoice = entry
-      }
-      if (oldestConf && (!oldestChoice || oldestConf[1].createdAt <= oldestChoice[1].createdAt)) {
-        const [sessionId, pc] = oldestConf
-        if (sessionId && pc) pendingConfirmation.value = { ...pc, sessionId }
-      } else if (oldestChoice) {
-        const [sessionId, puc] = oldestChoice
-        if (sessionId && puc) pendingChoice.value = { ...puc, sessionId }
-      }
-    } catch {
-      /* ignore — next tick retries */
-    }
-  }
-
-  function start() {
-    stop()
-    void refresh()
-    pollInterval = window.setInterval(refresh, GLOBAL_CONFIRMATION_POLL_MS)
-  }
-
-  function stop() {
-    if (pollInterval != null) {
-      clearInterval(pollInterval)
-      pollInterval = null
-    }
-  }
-
-  async function approve() {
-    const cs = pendingConfirmation.value
-    if (!cs || confirmationBusy.value) return
-    confirmationBusy.value = true
-    try {
-      await agentApi.respondConfirmation(cs.sessionId, true)
-    } catch {
-      /* ignore — the next poll retries */
-    } finally {
-      confirmationBusy.value = false
-    }
-  }
-
-  async function deny() {
-    const cs = pendingConfirmation.value
-    if (!cs || confirmationBusy.value) return
-    confirmationBusy.value = true
-    try {
-      await agentApi.respondConfirmation(cs.sessionId, false)
-    } catch {
-      /* ignore */
-    } finally {
-      confirmationBusy.value = false
-    }
-  }
-
-  async function respondChoice(answer: string | null, cancelled: boolean) {
-    const cs = pendingChoice.value
-    if (!cs || choiceBusy.value) return
-    choiceBusy.value = true
-    try {
-      // The modal is not closed here: the next poll sees the request is gone.
-      await agentApi.respondUserChoice(cs.sessionId, answer, cancelled)
-    } catch {
-      /* ignore — the next poll retries */
-    } finally {
-      choiceBusy.value = false
-    }
-  }
-
   return {
+    /** Longest-waiting prompt of any session, for the sidebar notice. */
     pendingConfirmation,
-    confirmationBusy,
     pendingChoice,
-    choiceBusy,
-    start,
-    stop,
+    /** The prompt belonging to one conversation, for the box inside it. */
+    confirmationFor: (sessionId: string | null | undefined) => {
+      if (!sessionId) return null
+      const found = confirmations.value[sessionId]
+      return found ? { ...found, sessionId } : null
+    },
+    choiceFor: (sessionId: string | null | undefined) => {
+      if (!sessionId) return null
+      const found = choices.value[sessionId]
+      return found ? { ...found, sessionId } : null
+    },
+    busyFor: (sessionId: string | null | undefined) =>
+      sessionId ? busy.value[sessionId] === true : false,
+    /** How many conversations are waiting, for the sidebar count. */
+    waitingCount: computed(() => Object.keys(confirmations.value).length + Object.keys(choices.value).length),
+    start: startPolling,
+    stop: stopPolling,
+    refresh,
     approve,
     deny,
-    respondChoice
+    respondChoice,
   }
 }

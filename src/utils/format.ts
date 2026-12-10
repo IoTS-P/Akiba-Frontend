@@ -145,6 +145,20 @@ export function renderMarkdown(text: string | null | undefined): string {
     html = html.replace(`\x00TB${i}\x00`, renderTable(tables[i]))
   }
 
+  // Inline-code placeholders that sat inside a table left the page with the table block
+  // and the loop above could not reach them; unrestored, they reached the browser as
+  // "IC0", "IC1"… (a NUL byte renders as nothing). Restore again now that the table is
+  // back in place.
+  for (let i = 0; i < inlines.length; i++) {
+    const key = `\x00IC${i}\x00`
+    if (!html.includes(key)) continue
+    const encoded = inlines[i]
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+    html = html.split(key).join(`<code class="md-code-inline">${encoded}</code>`)
+  }
+
   // ── Step 5: line breaks ──────────────────────────────────────────
   html = html.replace(/\n{2,}/g, '</p><p class="md-p">')
   html = html.replace(/\n/g, '<br />')

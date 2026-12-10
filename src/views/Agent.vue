@@ -479,6 +479,28 @@
 
         <!-- LLM config selector + composer -->
         <div class="composer-area">
+          <!-- A prompt belongs to this conversation: several agents can be waiting at
+               once, so it is answered here rather than in one shared dialog. -->
+          <div v-if="ownConfirmation || ownChoice" class="inline-prompt">
+            <ToolConfirmModal
+              v-if="ownConfirmation"
+              :request="ownConfirmation"
+              :busy="promptBusy"
+              :agent-name="activeSessionRow?.sessionName ?? null"
+              inline
+              @approve="approve(activeSessionId ?? undefined)"
+              @deny="deny(activeSessionId ?? undefined)"
+            />
+            <UserChoiceModal
+              v-else-if="ownChoice"
+              :request="ownChoice"
+              :busy="promptBusy"
+              :agent-name="activeSessionRow?.sessionName ?? null"
+              inline
+              @submit="respondChoice($event, false, activeSessionId ?? undefined)"
+              @cancel="respondChoice(null, true, activeSessionId ?? undefined)"
+            />
+          </div>
           <!-- LLM config selector -->
           <div v-if="llmConfigs.length > 0" class="llm-selector">
             <div class="llm-selector-row">
@@ -568,6 +590,9 @@ import type { StoredKeyEntry } from '@/services/api'
 import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
 import ConversationPanel from '@/components/agent/ConversationPanel.vue'
 import NewSessionModal from '@/components/agent/NewSessionModal.vue'
+import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
+import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
+import { useHumanInTheLoop } from '@/composables/useHumanInTheLoop'
 import { formatTime, formatBytes, formatDuration, shortId } from '@/utils/agentFormat'
 import {
   activeSessionId as sessionStoreActiveId,
@@ -718,6 +743,15 @@ const activeSessionRow = computed(() =>
  * generation or a new send clears it again.
  */
 const streamTurnOver = ref(false)
+
+/**
+ * Prompts waiting on this conversation. Read from the shared human-in-the-loop state, so
+ * answering here clears the sidebar notice for the same request.
+ */
+const { confirmationFor, choiceFor, busyFor, approve, deny, respondChoice } = useHumanInTheLoop()
+const ownConfirmation = computed(() => confirmationFor(activeSessionId.value))
+const ownChoice = computed(() => choiceFor(activeSessionId.value))
+const promptBusy = computed(() => busyFor(activeSessionId.value))
 
 const turnRunning = computed(() =>
   !streamTurnOver.value && (
@@ -4818,6 +4852,10 @@ watch(
   background: #c0392b;
   border-color: #c0392b;
 }
+.inline-prompt {
+  margin: 0 0 8px;
+}
+
 .composer-area {
   border-top: 1px solid var(--akiba-chat-surface-alt);
 }
