@@ -367,6 +367,8 @@ export interface AgentCapabilityProfile {
 
 export interface AgentCapabilities {
   profile: AgentCapabilityProfile
+  /** Why the profile could not be read, when it could not be. */
+  profileError?: string | null
   tools: AgentCapabilityTool[]
   skills: AgentCapabilitySkill[]
   scripts: AgentCapabilityScript[]

@@ -42,15 +42,20 @@
     <div v-if="scope === 'conversation'" class="settings-profile-bar">
       <span class="settings-profile-label">Profile</span>
       <select
+        v-model="pendingProfileId"
         class="settings-profile-select"
-        :value="profileId ?? ''"
-        :disabled="dirty"
-        :title="dirty ? 'Save or reset the ticks first' : 'Which profile this conversation runs on'"
-        @change="switchProfile"
+        title="Which profile this conversation runs on"
       >
         <option value="">Built-in default</option>
         <option v-for="item in profiles" :key="item.assetId" :value="item.assetId">{{ item.name }}</option>
       </select>
+      <button
+        v-if="pendingProfileId !== (profileId ?? '')"
+        type="button"
+        class="settings-btn"
+        :disabled="switching"
+        @click="applySwitch"
+      >{{ switching ? 'Switching…' : 'Switch' }}</button>
       <button type="button" class="settings-btn ghost" @click="startNew">New</button>
       <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="duplicateProfile">Duplicate</button>
       <button type="button" class="settings-btn ghost" :disabled="!profileId" @click="deleteProfile">Delete</button>
@@ -221,8 +226,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { agentApi } from '@/services/api'
+import { note } from '@/stores/notices'
 import type { AgentCapabilities, AgentProfileSummary } from '@/types'
 
 /**
@@ -281,6 +287,9 @@ const statusIsError = ref(false)
 
 /** Every saved profile, for the picker. */
 const profiles = ref<AgentProfileSummary[]>([])
+/** What the picker shows; it differs from [profileId] until Switch is pressed. */
+const pendingProfileId = ref('')
+const switching = ref(false)
 const naming = ref(false)
 const newName = ref('')
 const importInput = ref<HTMLInputElement | null>(null)
@@ -333,6 +342,11 @@ async function load() {
     capabilities.value = response.data
     profileId.value = response.data.profile?.assetId ?? null
     profileName.value = response.data.profile?.name ?? 'Built-in default'
+    pendingProfileId.value = profileId.value ?? ''
+    if (response.data.profileError) {
+      statusIsError.value = true
+      status.value = response.data.profileError
+    }
     enabledTools.value = new Set(response.data.tools.filter((t) => t.enabled).map((t) => t.name))
     enabledSkills.value = new Set(response.data.skills.filter((s) => s.enabled).map((s) => s.id))
     dirty.value = false
@@ -408,18 +422,35 @@ async function loadProfiles() {
   }
 }
 
-/** Point the conversation at another profile; an empty value is the built-in default. */
-async function switchProfile(event: Event) {
-  const next = (event.target as HTMLSelectElement).value
+/**
+ * Point the conversation at the profile the picker shows.
+ *
+ * Choosing in the list changes nothing by itself: a switch is a real change of what the agent
+ * may do, and unsaved ticks would be lost with it, so the reader confirms both.
+ */
+async function applySwitch() {
+  const next = pendingProfileId.value
   if (!props.sessionId) return
+  if (dirty.value && !window.confirm('The unsaved ticks will be lost. Switch anyway?')) {
+    pendingProfileId.value = profileId.value ?? ''
+    return
+  }
+  switching.value = true
+  status.value = ''
+  statusIsError.value = false
   try {
     await agentApi.updateSession(props.sessionId, { profileId: next })
     await Promise.all([load(), loadProfiles()])
-    status.value = 'Switched — applies from the next turn.'
-    statusIsError.value = false
+    const label = next ? (profiles.value.find((p) => p.assetId === next)?.name ?? 'profile') : 'Built-in default'
+    status.value = `Switched to '${label}' — applies from the next turn.`
+    note('ok', `Agent profile switched to '${label}'.`)
   } catch (e: any) {
+    pendingProfileId.value = profileId.value ?? ''
     statusIsError.value = true
     status.value = e?.response?.data?.error || e?.message || 'Could not switch profile.'
+    note('error', `Switching the agent profile failed: ${status.value}`)
+  } finally {
+    switching.value = false
   }
 }
 
@@ -527,6 +558,16 @@ async function onImportFile(event: Event) {
     status.value = e?.response?.data?.error || e?.message || 'Could not import that file.'
   }
 }
+
+// The panel can be opened before a conversation is chosen (a refresh lands on an empty
+// page); without this it would keep showing the default profile for the session picked
+// afterwards, and every save would copy the default instead of editing that session's own.
+watch(
+  () => props.sessionId,
+  () => {
+    void load()
+  },
+)
 
 onMounted(() => {
   void loadProfiles()
