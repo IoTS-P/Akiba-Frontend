@@ -569,25 +569,6 @@
           </form>
         </div>
       </div>
-
-      <ConversationPanel :session-id="activeSessionId" />
-
-      <!-- What this conversation can use. The rail is the only thing on screen while the
-           panel is shut; opening it replaces the conversation rather than squeezing it. -->
-      <aside v-if="!settingsOpen" class="settings-rail">
-        <button
-          type="button"
-          class="settings-rail-button"
-          title="Agent settings"
-          @click="openSettings"
-        >⚙</button>
-      </aside>
-      <AgentSettingsPanel
-        v-if="settingsOpen"
-        :model-name="sessionModelName"
-        :context-length="contextLength"
-        @close="settingsOpen = false"
-      />
       </template>
     </main>
 
@@ -598,6 +579,23 @@
       redundant. Users who want a Markdown dump of the tree can still
       right-click any session and pick "Export full tree".
     -->
+
+    <!-- What this conversation can use: a gear on the page's right edge, and a panel that
+         covers the page rather than squeezing the conversation into a column. -->
+    <aside v-if="!settingsOpen" class="settings-rail">
+      <button
+        type="button"
+        class="settings-rail-button"
+        title="Agent settings"
+        @click="openSettings"
+      >⚙</button>
+    </aside>
+    <AgentSettingsPanel
+      v-if="settingsOpen"
+      :model-name="sessionModelName"
+      :context-length="contextLength"
+      @close="settingsOpen = false"
+    />
 
     <NewSessionModal
       v-model:open="showNewModal"
@@ -614,11 +612,11 @@
 <script setup lang="ts">
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { agentApi, llmConfigApi, projectApi } from '@/services/api'
+import { useInstanceStore } from '@/stores/instance'
 import type { AgentSession, AgentMessage, SubAgentSummary, SessionProgramRef } from '@/types'
 import type { StoredKeyEntry } from '@/services/api'
 import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
 import AgentSettingsPanel from '@/components/agent/AgentSettingsPanel.vue'
-import ConversationPanel from '@/components/agent/ConversationPanel.vue'
 import NewSessionModal from '@/components/agent/NewSessionModal.vue'
 import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
 import UserChoiceModal from '@/components/agent/UserChoiceModal.vue'
@@ -928,6 +926,17 @@ const llmConfigs = ref<StoredKeyEntry[]>([])
 const selectedLlmConfig = ref('')
 const selectedLlmModel = ref('')
 const availableModels = ref<string[]>([])
+
+// A fresh sign-in (or a server that forgot the last session) leaves the page mounted with
+// no instance selected: the first request has nowhere to go, and nothing re-mounted the
+// page afterwards, so the list stayed empty until the reader pressed refresh.
+const instanceStore = useInstanceStore()
+watch(
+  () => instanceStore.selected,
+  (now, before) => {
+    if (now && now !== before) void loadSessions()
+  },
+)
 
 onMounted(async () => {
   await Promise.all([loadSessions(), loadLlmConfigs()])
@@ -3646,6 +3655,7 @@ watch(
 
 <style scoped>
 .agent-page {
+  position: relative;
   display: flex;
   gap: 20px;
   height: calc(100vh - 140px);
@@ -4156,6 +4166,7 @@ watch(
 .settings-rail {
   flex: 0 0 40px;
   width: 40px;
+  align-self: flex-start;
   border-left: 1px solid var(--akiba-border, #333346);
   display: flex;
   justify-content: center;
