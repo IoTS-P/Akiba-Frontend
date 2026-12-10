@@ -475,7 +475,19 @@
           </button>
         </div>
 
-        <div v-if="errorMsg" class="error-banner">{{ errorMsg }}</div>
+        <!-- One line for the whole turn: a failure while it lasts, "working" while it
+             runs, and a plain "finished" afterwards, so the reader can tell at a glance
+             whether the agent has stopped. -->
+        <div v-if="turnBanner" class="turn-banner" :class="turnBanner.kind" role="status">
+          <span class="turn-banner-dot" />
+          <span class="turn-banner-text">{{ turnBanner.text }}</span>
+          <button
+            v-if="turnBanner.kind === 'error'"
+            type="button"
+            class="turn-banner-close"
+            @click="errorMsg = ''"
+          >Dismiss</button>
+        </div>
 
         <!-- LLM config selector + composer -->
         <div class="composer-area">
@@ -761,6 +773,26 @@ const turnRunning = computed(() =>
   )
 )
 const errorMsg = ref('')
+/** How the last turn of this conversation ended, for the line under the header. */
+const turnPhase = ref<'idle' | 'running' | 'done' | 'error'>('idle')
+const turnStartedAt = ref(0)
+const turnEndedAt = ref(0)
+
+const turnBanner = computed(() => {
+  // A failure outranks the rest: it is the thing the reader has to act on.
+  if (errorMsg.value) return { kind: 'error', text: errorMsg.value }
+  if (turnRunning.value || turnPhase.value === 'running') {
+    return { kind: 'running', text: 'Agent is working on this turn…' }
+  }
+  if (turnPhase.value === 'done') {
+    const span = turnEndedAt.value - turnStartedAt.value
+    const text = span > 0 && span < 24 * 3600_000
+      ? `This turn has finished in ${Math.max(1, Math.round(span / 1000))}s.`
+      : 'This turn has finished.'
+    return { kind: 'done', text }
+  }
+  return null
+})
 const input = ref('')
 const tokenUsage = ref<{ input: number; output: number } | null>(null)
 
@@ -1701,6 +1733,7 @@ async function selectSession(id: string) {
   activeSessionId.value = id
   void hydrateCurrentProgram(id)
   errorMsg.value = ''
+  turnPhase.value = 'idle'
   messages.value = []
   selectedWakeIndex.value = -1
   tokenUsage.value = null
@@ -1808,6 +1841,9 @@ async function sendMessage() {
   streamTurnOver.value = false
   input.value = ''
   errorMsg.value = ''
+  turnPhase.value = 'running'
+  turnStartedAt.value = Date.now()
+  turnEndedAt.value = 0
   sendingSessionId.value = activeSessionId.value
   startMessagePolling(ACTIVE_CHAT_POLL_MS)
 
@@ -2505,6 +2541,8 @@ function finishStreaming(error?: string | null) {
     liveTools.value = []
     stoppingTools.value = new Set()
     stopClock()
+    turnPhase.value = 'error'
+    turnEndedAt.value = Date.now()
     return
   }
 
@@ -2516,6 +2554,10 @@ function finishStreaming(error?: string | null) {
   // answer looked truncated and then jumped.)
   streamInterruptedError.value = null
   streamFinalized.value = true
+  // The conversation worked, so whatever failed before it is no longer the state of things.
+  errorMsg.value = ''
+  turnPhase.value = 'done'
+  turnEndedAt.value = Date.now()
   // The answer is complete: the turn is over as far as the user is concerned. Waiting
   // for the next status poll to say so left a spinner and a disabled Send button for
   // up to three seconds after the last token.
@@ -4638,16 +4680,74 @@ watch(
   text-align: center;
 }
 
-.error-banner {
-  background: color-mix(in srgb, var(--akiba-danger) 16%, transparent);
-  color: var(--akiba-danger-text);
-  padding: 10px 16px;
-  font-size: 13px;
-  border-top: 1px solid #ffcdd2;
+.turn-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 16px;
+  font-size: 12.5px;
+  border-top: 1px solid var(--akiba-border, #333346);
+  background: color-mix(in srgb, var(--akiba-muted, #9aa3b8) 10%, transparent);
+  color: var(--akiba-text-secondary, #b8c0d8);
+}
+
+.turn-banner-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: currentColor;
+}
+
+.turn-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
   word-break: break-word;
   white-space: pre-wrap;
+}
+
+.turn-banner.running {
+  color: var(--akiba-info, #7fb0ff);
+}
+
+.turn-banner.running .turn-banner-dot {
+  animation: turn-pulse 1.2s ease-in-out infinite;
+}
+
+.turn-banner.done {
+  color: var(--akiba-success, #8bd18b);
+}
+
+.turn-banner.error {
+  background: color-mix(in srgb, var(--akiba-danger) 16%, transparent);
+  color: var(--akiba-danger-text);
+  border-top-color: color-mix(in srgb, var(--akiba-danger) 35%, transparent);
   max-height: 150px;
   overflow-y: auto;
+}
+
+.turn-banner.error .turn-banner-dot {
+  display: none;
+}
+
+.turn-banner-close {
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: inherit;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.turn-banner-close:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+@keyframes turn-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
 }
 
 /* Connection-lost banner — shown when the pollers have lost
