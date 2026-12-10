@@ -320,3 +320,41 @@ export interface ChatTurnResponse {
   iterations: number
   tokenUsage: { input: number; output: number } | null
 }
+
+/** One tool the build offers, as the settings panel lists it. */
+export interface AgentCapabilityTool {
+  name: string
+  risk: string
+  capabilities: string[]
+  description: string
+}
+
+/** A skill in the library the agent may follow. */
+export interface AgentCapabilitySkill {
+  id: string
+  name: string
+  description: string
+  files: number
+}
+
+/** A script in the shared library the agent may run again. */
+export interface AgentCapabilityScript {
+  id: number
+  name: string
+  description: string
+  language: string
+}
+
+/** A number the framework enforces on every turn; shown, not configured. */
+export interface AgentCapabilityLimit {
+  label: string
+  value: string
+  note: string
+}
+
+export interface AgentCapabilities {
+  tools: AgentCapabilityTool[]
+  skills: AgentCapabilitySkill[]
+  scripts: AgentCapabilityScript[]
+  limits: AgentCapabilityLimit[]
+}

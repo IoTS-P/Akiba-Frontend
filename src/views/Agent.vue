@@ -571,6 +571,23 @@
       </div>
 
       <ConversationPanel :session-id="activeSessionId" />
+
+      <!-- What this conversation can use. The rail is the only thing on screen while the
+           panel is shut; opening it replaces the conversation rather than squeezing it. -->
+      <aside v-if="!settingsOpen" class="settings-rail">
+        <button
+          type="button"
+          class="settings-rail-button"
+          title="Agent settings"
+          @click="openSettings"
+        >⚙</button>
+      </aside>
+      <AgentSettingsPanel
+        v-if="settingsOpen"
+        :model-name="sessionModelName"
+        :context-length="contextLength"
+        @close="settingsOpen = false"
+      />
       </template>
     </main>
 
@@ -600,6 +617,7 @@ import { agentApi, llmConfigApi, projectApi } from '@/services/api'
 import type { AgentSession, AgentMessage, SubAgentSummary, SessionProgramRef } from '@/types'
 import type { StoredKeyEntry } from '@/services/api'
 import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
+import AgentSettingsPanel from '@/components/agent/AgentSettingsPanel.vue'
 import ConversationPanel from '@/components/agent/ConversationPanel.vue'
 import NewSessionModal from '@/components/agent/NewSessionModal.vue'
 import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
@@ -775,6 +793,19 @@ const turnRunning = computed(() =>
 const errorMsg = ref('')
 /** How the last turn of this conversation ended, for the line under the header. */
 const turnPhase = ref<'idle' | 'running' | 'done' | 'error'>('idle')
+
+/** The settings panel replaces the conversation; whether it is open is remembered. */
+const SETTINGS_STORAGE_KEY = 'akiba.agent.settingsOpen'
+const settingsOpen = ref(localStorage.getItem(SETTINGS_STORAGE_KEY) === '1')
+
+function openSettings() {
+  settingsOpen.value = true
+  localStorage.setItem(SETTINGS_STORAGE_KEY, '1')
+}
+
+watch(settingsOpen, (open) => {
+  if (!open) localStorage.setItem(SETTINGS_STORAGE_KEY, '0')
+})
 const turnStartedAt = ref(0)
 const turnEndedAt = ref(0)
 
@@ -4122,7 +4153,35 @@ watch(
 .status-pill.status-pill-error .status-pill-dot,
 .status-pill.status-pill-failed .status-pill-dot { animation: none; opacity: 1; }
 
+.settings-rail {
+  flex: 0 0 40px;
+  width: 40px;
+  border-left: 1px solid var(--akiba-border, #333346);
+  display: flex;
+  justify-content: center;
+  padding-top: 8px;
+}
+
+.settings-rail-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--akiba-muted, #9aa3b8);
+  font-size: 15px;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.settings-rail-button:hover {
+  color: var(--akiba-text, #e6e9f5);
+  border-color: var(--akiba-border, #333346);
+  background: color-mix(in srgb, var(--akiba-text, #e6e9f5) 6%, transparent);
+}
+
 .chat {
+  position: relative;
   flex: 1;
   background: var(--vscode-editorWidget-background);
   border-radius: 10px;

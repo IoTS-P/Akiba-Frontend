@@ -15,7 +15,8 @@ import type {
   ConversationSummary,
   ConversationMessage,
   PendingConfirmation,
-  PendingUserChoice
+  PendingUserChoice,
+  AgentCapabilities
 } from '@/types'
 
 const api = axios.create({
@@ -336,6 +337,10 @@ export const agentApi = {
    * frontend surface a single global modal for any session, regardless
    * of which one the user is currently looking at.
    */
+  /** What this build offers a conversation: tools, skills, scripts and enforced limits. */
+  getAgentCapabilities: () =>
+    api.get<AgentCapabilities>('/agent/capabilities'),
+
   listPendingConfirmations: () =>
     api.get<{ pending: Record<string, PendingConfirmation> }>(
       '/agent/pending-confirmations'
