@@ -594,6 +594,7 @@
       v-if="settingsOpen"
       :model-name="sessionModelName"
       :context-length="contextLength"
+      :default-model-name="availableModels[0] ?? ''"
       @close="settingsOpen = false"
     />
 
@@ -934,7 +935,12 @@ const instanceStore = useInstanceStore()
 watch(
   () => instanceStore.selected,
   (now, before) => {
-    if (now && now !== before) void loadSessions()
+    if (!now || now === before) return
+    // With a conversation open the first message fetch is what failed, so re-open it;
+    // otherwise the list is enough.
+    const open = activeSessionId.value
+    if (open) void selectSession(open)
+    else void loadSessions()
   },
 )
 
@@ -1845,8 +1851,12 @@ async function selectSession(id: string) {
     await scrollToBottom()
     // Start auto-polling while this session is active
     startMessagePolling()
-  } catch (e) {
+  } catch (e: any) {
+    // Silence here reads as "this conversation has no messages"; the reason (an instance that
+    // is not available in this session, most often) is what the reader needs to see.
     console.error('Failed to load messages:', e)
+    errorMsg.value =
+      e?.response?.data?.error || e?.message || 'Could not load this conversation\'s messages.'
   } finally {
     loadingMessages.value = false
   }

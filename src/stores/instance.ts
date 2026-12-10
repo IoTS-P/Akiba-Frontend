@@ -47,6 +47,12 @@ export const useInstanceStore = defineStore('instance', () => {
       if (selected.value && !available.value.some((i) => i.name === selected.value)) {
         clear()
       }
+      // A server restart forgets the signed-in session, and with it the selection. When the
+      // list comes back with exactly one instance, choosing it is what the reader would do;
+      // leaving it unselected made every request fail until they did.
+      if (!selected.value && available.value.length === 1) {
+        select(available.value[0].name)
+      }
       loaded.value = true
       // Nothing else would tell the page that a run finished.
       if (busyInstances.value.length > 0) watchBusyInstances()

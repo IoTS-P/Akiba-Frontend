@@ -6,7 +6,26 @@
       </button>
       <div class="settings-title-group">
         <span class="settings-title">Agent settings</span>
-        <span class="settings-subtitle">{{ modelLabel }}</span>
+        <span class="settings-subtitle">{{ scopeSubtitle }}</span>
+      </div>
+      <!-- Two scopes: what this conversation is doing, and what a new one starts with. -->
+      <div class="settings-scopes" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="settings-scope"
+          :class="{ active: scope === 'conversation' }"
+          :aria-selected="scope === 'conversation'"
+          @click="selectScope('conversation')"
+        >This conversation</button>
+        <button
+          type="button"
+          role="tab"
+          class="settings-scope"
+          :class="{ active: scope === 'defaults' }"
+          :aria-selected="scope === 'defaults'"
+          @click="selectScope('defaults')"
+        >Defaults</button>
       </div>
       <span class="settings-readonly">Read-only for now</span>
     </header>
@@ -35,14 +54,26 @@
           <template v-if="active === 'overview'">
             <div class="settings-block">
               <div class="settings-block-title">Model</div>
-              <div class="settings-kv">
-                <span class="settings-k">Name</span>
-                <span class="settings-v mono">{{ modelLabel }}</span>
-              </div>
-              <div v-if="contextLabel" class="settings-kv">
-                <span class="settings-k">Context window</span>
-                <span class="settings-v mono">{{ contextLabel }}</span>
-              </div>
+              <template v-if="scope === 'conversation'">
+                <div class="settings-kv">
+                  <span class="settings-k">Name</span>
+                  <span class="settings-v mono">{{ modelLabel }}</span>
+                </div>
+                <div v-if="contextLabel" class="settings-kv">
+                  <span class="settings-k">Context window</span>
+                  <span class="settings-v mono">{{ contextLabel }}</span>
+                </div>
+              </template>
+              <template v-else>
+                <div class="settings-kv">
+                  <span class="settings-k">Default model</span>
+                  <span class="settings-v mono">{{ defaultModelLabel }}</span>
+                </div>
+                <div class="settings-block-hint">
+                  The first model configured on this instance. A conversation keeps its own copy
+                  and can be switched from its header afterwards.
+                </div>
+              </template>
             </div>
 
             <div class="settings-block">
@@ -60,6 +91,10 @@
 
           <!-- Tools: the catalogue the build offers, with the risk it carries. -->
           <template v-else-if="active === 'tools'">
+            <div v-if="scope === 'defaults'" class="settings-scope-note">
+              What a new conversation starts with. Until profiles exist this is the same
+              built-in catalogue this conversation is using.
+            </div>
             <div class="settings-toolbar">
               <input v-model="query" class="settings-search" type="search" placeholder="Filter tools…" />
               <span class="settings-toolbar-count">{{ filteredTools.length }} of {{ capabilities.tools.length }}</span>
@@ -80,6 +115,9 @@
 
           <!-- Skills: what later conversations may read. -->
           <template v-else-if="active === 'skills'">
+            <div v-if="scope === 'defaults'" class="settings-scope-note">
+              Skills a new conversation may read. The library is shared, so this is the same list.
+            </div>
             <div class="settings-toolbar">
               <input v-model="query" class="settings-search" type="search" placeholder="Filter skills…" />
               <span class="settings-toolbar-count">{{ filteredSkills.length }} of {{ capabilities.skills.length }}</span>
@@ -100,6 +138,9 @@
 
           <!-- Scripts: the shared library, run again with script_library. -->
           <template v-else>
+            <div v-if="scope === 'defaults'" class="settings-scope-note">
+              Scripts a new conversation may run. The library is shared, so this is the same list.
+            </div>
             <div class="settings-toolbar">
               <input v-model="query" class="settings-search" type="search" placeholder="Filter scripts…" />
               <span class="settings-toolbar-count">{{ filteredScripts.length }} of {{ capabilities.scripts.length }}</span>
@@ -138,6 +179,8 @@ import type { AgentCapabilities } from '@/types'
 const props = defineProps<{
   modelName?: string | null
   contextLength?: number | null
+  /** The model a new conversation is created with, for the defaults scope. */
+  defaultModelName?: string | null
 }>()
 defineEmits<{ close: [] }>()
 
@@ -145,6 +188,21 @@ const capabilities = ref<AgentCapabilities>({ tools: [], skills: [], scripts: []
 const loading = ref(true)
 const error = ref('')
 const active = ref<'overview' | 'tools' | 'skills' | 'scripts'>('overview')
+const scope = ref<'conversation' | 'defaults'>('conversation')
+
+const scopeSubtitle = computed(() =>
+  scope.value === 'conversation'
+    ? (props.modelName?.trim() || 'This conversation')
+    : 'For conversations created from now on',
+)
+const defaultModelLabel = computed(() =>
+  props.defaultModelName?.trim() || 'The default configured for this instance',
+)
+
+function selectScope(next: 'conversation' | 'defaults') {
+  scope.value = next
+  query.value = ''
+}
 const query = ref('')
 
 const modelLabel = computed(() => props.modelName?.trim() || 'No model recorded for this conversation')
@@ -248,6 +306,42 @@ onMounted(async () => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.settings-scopes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--akiba-border, #333346);
+  border-radius: 7px;
+  flex: 0 0 auto;
+}
+
+.settings-scope {
+  background: transparent;
+  border: none;
+  border-radius: 5px;
+  color: var(--akiba-muted, #9aa3b8);
+  font-size: 11.5px;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.settings-scope:hover {
+  color: var(--akiba-text, #e6e9f5);
+}
+
+.settings-scope.active {
+  background: color-mix(in srgb, var(--akiba-info, #7fb0ff) 20%, transparent);
+  color: var(--akiba-text, #e6e9f5);
+}
+
+.settings-scope-note {
+  font-size: 11.5px;
+  color: var(--akiba-muted, #9aa3b8);
+  border-left: 2px solid color-mix(in srgb, var(--akiba-info, #7fb0ff) 45%, transparent);
+  padding: 4px 0 4px 9px;
+  margin-bottom: 10px;
 }
 
 .settings-readonly {
