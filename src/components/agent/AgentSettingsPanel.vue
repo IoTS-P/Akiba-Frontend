@@ -169,6 +169,25 @@
             </div>
           </template>
 
+          <!-- Prompt: what this profile tells the agent, on top of the framework's own. -->
+          <template v-else-if="active === 'prompt'">
+            <div class="settings-block-hint">
+              Appended to the agent's system prompt for conversations on this profile. The
+              framework's own rules stay above it — this adds, it does not replace.
+            </div>
+            <textarea
+              v-model="promptText"
+              class="settings-textarea"
+              rows="14"
+              spellcheck="false"
+              placeholder="Nothing extra. Leave blank to keep the agent's own prompt."
+              @input="markPrompt"
+            />
+            <div class="settings-block-hint">
+              {{ promptText.trim().length }} characters.
+            </div>
+          </template>
+
           <!-- Tools: the catalogue the build offers, with the risk it carries. -->
           <template v-else-if="active === 'tools'">
             <div v-if="scope === 'defaults'" class="settings-scope-note">
@@ -297,7 +316,7 @@ const capabilities = ref<AgentCapabilities>({
 })
 const loading = ref(true)
 const error = ref('')
-const active = ref<'overview' | 'tools' | 'skills' | 'scripts'>('overview')
+const active = ref<'overview' | 'prompt' | 'tools' | 'skills' | 'scripts'>('overview')
 const scope = ref<'conversation' | 'defaults'>('conversation')
 const query = ref('')
 
@@ -306,6 +325,8 @@ const enabledTools = ref(new Set<string>())
 const enabledSkills = ref(new Set<string>())
 /** Loop budget the profile asks for; null leaves the agent's own default alone. */
 const iterations = ref<number | null>(null)
+/** The profile's own instructions; empty adds nothing. */
+const promptText = ref('')
 
 /** What the conversation runs on. */
 const boundId = ref<string | null>(null)
@@ -347,6 +368,7 @@ const editingElsewhere = computed(() => editTarget.value !== (boundId.value ?? '
 
 const sections = computed(() => [
   { id: 'overview' as const, label: 'Overview', count: null as number | null },
+  { id: 'prompt' as const, label: 'Prompt', count: null as number | null },
   { id: 'tools' as const, label: 'Tools', count: capabilities.value.tools.length },
   { id: 'skills' as const, label: 'Skills', count: capabilities.value.skills.length },
   { id: 'scripts' as const, label: 'Scripts', count: capabilities.value.scripts.length },
@@ -394,6 +416,11 @@ function markIterations() {
   status.value = ''
 }
 
+function markPrompt() {
+  dirty.value = true
+  status.value = ''
+}
+
 function toggleTool(name: string) {
   const next = new Set(enabledTools.value)
   if (next.has(name)) next.delete(name)
@@ -423,6 +450,7 @@ async function applyProfile(assetId: string | null) {
   if (!assetId) {
     editName.value = 'Built-in default'
     iterations.value = null
+    promptText.value = ''
     enableEverything()
     return
   }
@@ -434,6 +462,7 @@ async function applyProfile(assetId: string | null) {
     return Array.isArray(list) ? list : null
   }
   iterations.value = typeof meta.maxIterations === 'number' ? meta.maxIterations : null
+  promptText.value = response.data.body ?? ''
   const tools = allowOf('tools')
   const skills = allowOf('skills')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
@@ -518,7 +547,11 @@ async function save() {
   try {
     const meta = profileMeta()
     if (!editTarget.value) {
-      const saved = await agentApi.saveAgentProfile({ name: `${editName.value} (copy)`, meta })
+      const saved = await agentApi.saveAgentProfile({
+        name: `${editName.value} (copy)`,
+        body: promptText.value,
+        meta,
+      })
       await loadProfiles()
       await gotoProfile(saved.data.assetId)
       if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
@@ -526,7 +559,12 @@ async function save() {
       status.value = `Saved as '${saved.data.name}' — this conversation now uses it.`
       return
     }
-    const saved = await agentApi.saveAgentProfile({ assetId: editTarget.value, name: editName.value, meta })
+    const saved = await agentApi.saveAgentProfile({
+      assetId: editTarget.value,
+      name: editName.value,
+      body: promptText.value,
+      meta,
+    })
     editName.value = saved.data.name
     await loadProfiles()
     dirty.value = false
@@ -594,6 +632,7 @@ async function commitNew() {
   try {
     const saved = await agentApi.saveAgentProfile({
       name,
+      body: promptText.value,
       meta: profileMeta(),
     })
     await loadProfiles()
@@ -610,6 +649,7 @@ async function duplicateProfile() {
   try {
     const saved = await agentApi.saveAgentProfile({
       name: `${editName.value} (copy)`,
+      body: promptText.value,
       meta: profileMeta(),
     })
     await loadProfiles()
@@ -885,6 +925,20 @@ onMounted(() => {
 
 .settings-status.error {
   color: var(--akiba-danger, #ff8f8f);
+}
+
+.settings-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: color-mix(in srgb, var(--akiba-text, #e6e9f5) 5%, transparent);
+  border: 1px solid var(--akiba-border, #333346);
+  border-radius: 6px;
+  color: var(--akiba-text, #e6e9f5);
+  font-family: var(--akiba-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 9px 10px;
+  resize: vertical;
 }
 
 .settings-number {

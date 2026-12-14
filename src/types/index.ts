@@ -366,6 +366,8 @@ export interface AgentCapabilityProfile {
   scriptsAllow: string[] | null
   /** Loop budget the profile asks for; null leaves the agent's own default. */
   maxIterations?: number | null
+  /** Instructions the profile appends to the agent's system prompt. */
+  systemPrompt?: string | null
 }
 
 export interface AgentCapabilities {

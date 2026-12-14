@@ -354,6 +354,8 @@ export const agentApi = {
     assetId?: string | null
     name: string
     description?: string
+    /** The profile's own instructions, appended to the agent's system prompt. */
+    body?: string
     meta: Record<string, unknown>
   }) => api.post<{ assetId: string; name: string }>('/agent/profiles', payload),
 
