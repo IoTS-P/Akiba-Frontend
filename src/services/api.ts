@@ -367,6 +367,12 @@ export const agentApi = {
       '/agent/prompts',
     ),
 
+  /** The iterations this build runs, each with the hook points it offers. */
+  getAgentIterations: () =>
+    api.get<{ id: string; label: string; summary: string; hooks: { name: string; context: string }[] }[]>(
+      '/agent/iterations',
+    ),
+
   /** Compiles a hooks script; the compiler's complaints come back with line numbers. */
   checkAgentHooks: (source: string) =>
     api.post<{ ok: boolean; problems: { line: number | null; message: string }[] }>(

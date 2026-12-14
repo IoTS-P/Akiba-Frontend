@@ -317,12 +317,26 @@
           <template v-else-if="active === 'hooks'">
             <div class="settings-heading">
               <div>
-                <div class="settings-title">Hooks</div>
-                <div class="settings-subtitle">A script that may act at each point of a turn.</div>
+                <div class="settings-title">Iteration &amp; Hooks</div>
+                <div class="settings-subtitle">The loop this profile runs, and the points it offers.</div>
               </div>
               <span class="settings-chip" :class="{ on: !!hooksScript.trim() }">
                 {{ hooksScript.trim() ? 'set' : 'none' }}
               </span>
+            </div>
+
+            <div class="settings-block">
+              <div class="settings-block-title">Iteration</div>
+              <div v-if="iterationSpecs.length" class="settings-kv">
+                <span class="settings-k">Loop</span>
+                <span class="settings-v">{{ currentIteration?.label }}</span>
+              </div>
+              <div v-if="currentIteration" class="settings-block-hint">{{ currentIteration.summary }}</div>
+              <div v-if="iterationSpecs.length <= 1" class="settings-block-hint">
+                This build runs one loop, so there is nothing to choose yet. A hook is written
+                against its points, which is why the two sit together: choosing another loop would
+                change both the loop and the methods worth defining.
+              </div>
             </div>
 
             <div class="settings-block">
@@ -381,18 +395,23 @@
             </div>
 
             <div class="settings-block">
-              <div class="settings-block-title">Points and what they receive</div>
+              <div class="settings-block-title">Points this loop calls</div>
               <table class="settings-table">
                 <thead>
                   <tr><th>Point</th><th>Context keys</th></tr>
                 </thead>
                 <tbody>
-                  <tr v-for="point in hookPoints" :key="point.name">
+                  <tr v-for="point in currentIteration?.hooks ?? []" :key="point.name">
                     <td><code>{{ point.name }}</code></td>
-                    <td>{{ point.keys }}</td>
+                    <td>{{ point.context }}</td>
                   </tr>
                 </tbody>
               </table>
+              <div v-if="unusedHooks.length" class="settings-block-hint warn">
+                Not called by {{ currentIteration?.label ?? 'this loop' }}:
+                <code v-for="name in unusedHooks" :key="name">{{ name }}</code> — the method is
+                harmless, it just never runs.
+              </div>
             </div>
           </template>
 
@@ -641,19 +660,23 @@ function clearHooks() {
   markPrompt()
 }
 
-/** What each lifecycle point hands a hook; documentation, not data. */
-const hookPoints = [
-  { name: 'beforeRun', keys: 'sessionId' },
-  { name: 'beforeIteration', keys: 'sessionId' },
-  { name: 'beforeChat', keys: 'sessionId' },
-  { name: 'afterAssistantMessage', keys: 'sessionId, assistantText' },
-  { name: 'beforeToolCalls', keys: 'sessionId, toolCalls' },
-  { name: 'beforeToolExecution', keys: 'sessionId, toolName, toolArgs' },
-  { name: 'afterToolExecution', keys: 'sessionId, toolName, toolArgs, result' },
-  { name: 'afterNoAction', keys: 'sessionId, assistantText' },
-  { name: 'validateAnswer', keys: 'sessionId, assistantText, answer' },
-  { name: 'validatePark', keys: 'sessionId, assistantText' },
-]
+/**
+ * The iterations this build offers, read from the server.
+ *
+ * The points belong to the iteration rather than to the panel: a different loop offers a
+ * different set, and the editor should show the set that will actually be called.
+ */
+const iterationSpecs = ref<{ id: string; label: string; summary: string; hooks: { name: string; context: string }[] }[]>([])
+
+const currentIteration = computed(() => iterationSpecs.value[0] ?? null)
+
+/** Methods the script defines that this iteration never calls. */
+const unusedHooks = computed(() => {
+  if (!currentIteration.value) return []
+  const known = new Set(currentIteration.value.hooks.map((point) => point.name))
+  const found = [...hooksScript.value.matchAll(/fun\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((m) => m[1])
+  return [...new Set(found)].filter((name) => !known.has(name))
+})
 
 /** The built-in default has no row to write to: it is shown, not edited. */
 const isBuiltin = computed(() => editTarget.value === '')
@@ -664,7 +687,7 @@ const editingElsewhere = computed(() => editTarget.value !== (boundId.value ?? '
 const sections = computed(() => [
   { id: 'overview' as const, label: 'Overview', count: null as number | null },
   { id: 'prompt' as const, label: 'Prompt', count: null as number | null },
-  { id: 'hooks' as const, label: 'Hooks', count: null as number | null },
+  { id: 'hooks' as const, label: 'Iteration & Hooks', count: null as number | null },
   { id: 'tools' as const, label: 'Tools', count: capabilities.value.tools.length },
   { id: 'skills' as const, label: 'Skills', count: capabilities.value.skills.length },
   { id: 'scripts' as const, label: 'Scripts', count: capabilities.value.scripts.length },
@@ -878,7 +901,6 @@ function restoreAllRules() {
 
 function insertDefault() {
   systemPromptText.value = promptDefaults.value.systemPrompt
-  hooksScript.value = ''
   markPrompt()
 }
 
@@ -920,6 +942,8 @@ async function applyProfile(assetId: string | null) {
     // The default's prompt is the one the framework compiles in, so showing it is the honest
     // answer to "what does this profile say"; the box is read-only here.
     systemPromptText.value = promptDefaults.value.systemPrompt
+    hooksScript.value = promptDefaults.value.hookScript
+    hooksSaved.value = hooksScript.value
     seedRules(null)
     enableEverything()
     return
@@ -1273,8 +1297,20 @@ onMounted(async () => {
   try {
     const response = await agentApi.getAgentPromptDefaults()
     promptDefaults.value = response.data
+    // The built-in default's script arrives with the defaults, so a conversation already bound
+    // to it can be showing an empty box by this point; fill it in now.
+    if (editTarget.value === '' && !hooksSaved.value) {
+      hooksScript.value = promptDefaults.value.hookScript
+      hooksSaved.value = hooksScript.value
+    }
   } catch {
     /* the editor still works, it just cannot prefill */
+  }
+  try {
+    const response = await agentApi.getAgentIterations()
+    iterationSpecs.value = response.data
+  } catch {
+    /* the point list is documentation; the script still saves without it */
   }
   void load()
 })
@@ -1459,6 +1495,14 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.settings-block-hint.warn {
+  color: var(--akiba-warning, #ffce80);
+}
+
+.settings-block-hint code {
+  margin: 0 2px;
 }
 
 .settings-tabbar {
