@@ -205,29 +205,53 @@
             <div class="settings-block">
               <div class="settings-block-title">Agent rules</div>
               <div class="settings-block-hint">
-                One card per block. Editing any card stores the whole rule set in this profile,
-                so later framework changes to the rules will not reach it.
+                One card per block; the tag around it is written for you. Editing any card
+                stores the whole rule set in this profile, so later framework changes to the
+                rules will not reach it.
+              </div>
+              <div class="settings-row-actions">
+                <button type="button" class="settings-btn ghost" @click="addRuleBlock">Add block</button>
+                <button
+                  type="button"
+                  class="settings-btn ghost"
+                  :disabled="!promptDefaults.agentRules"
+                  @click="restoreAllRules"
+                >Restore all defaults</button>
               </div>
             </div>
 
             <div
               v-for="(block, index) in rulesBlocks"
-              :key="index"
+              :key="block.key"
               class="rules-block"
-              :class="{ protected: block.protected, changed: block.text !== block.builtin }"
+              :class="{ protected: isProtected(block.tag), changed: isChanged(block), custom: !defaultBlock(block.tag) }"
             >
               <div class="rules-block-head">
-                <span class="rules-block-tag mono">{{ block.tag || 'preamble' }}</span>
-                <span class="rules-badge" :class="block.protected ? 'protected' : 'tunable'">
-                  {{ block.protected ? 'mostly fixed' : 'tunable' }}
+                <input
+                  v-model="block.tag"
+                  class="rules-tag-input mono"
+                  :class="{ invalid: block.tag && !validTag(block.tag) }"
+                  spellcheck="false"
+                  placeholder="no tag"
+                  @input="markRules"
+                />
+                <span class="rules-badge" :class="isProtected(block.tag) ? 'protected' : 'tunable'">
+                  {{ isProtected(block.tag) ? 'mostly fixed' : (defaultBlock(block.tag) ? 'tunable' : 'custom') }}
                 </span>
-                <span v-if="block.text !== block.builtin" class="rules-block-changed">edited</span>
+                <span v-if="isChanged(block)" class="rules-block-changed">edited</span>
                 <button
+                  v-if="defaultBlock(block.tag)"
                   type="button"
                   class="settings-btn ghost rules-block-reset"
-                  :disabled="!block.builtin || block.text === block.builtin"
-                  @click="resetRuleBlock(index)"
-                >Reset</button>
+                  :disabled="block.text.trim() === defaultBlock(block.tag)?.trim()"
+                  @click="restoreRuleBlock(index)"
+                >Restore default</button>
+                <button
+                  type="button"
+                  class="settings-btn ghost"
+                  title="Remove this block"
+                  @click="removeRuleBlock(index)"
+                >✕</button>
               </div>
               <textarea
                 v-model="block.text"
@@ -236,6 +260,16 @@
                 spellcheck="false"
                 @input="markRules"
               />
+            </div>
+
+            <div v-if="restoringRule !== null" class="rules-confirm">
+              <span>
+                Discard the current text of
+                <strong>{{ rulesBlocks[restoringRule]?.tag || 'this block' }}</strong> and put the
+                built-in text back?
+              </span>
+              <button type="button" class="settings-btn" @click="confirmRestore()">Restore</button>
+              <button type="button" class="settings-btn ghost" @click="restoringRule = null">Cancel</button>
             </div>
 
             <div v-if="confirmingRules" class="rules-confirm">
@@ -411,23 +445,6 @@ const promptText = ref('')
 /** The system prompt the profile replaces; empty keeps the built-in text. */
 const systemPromptText = ref('')
 
-/** One editable card of the agent rules. */
-interface RuleBlock {
-  tag: string
-  text: string
-  /** The built-in text for this tag, so a card can be reset on its own. */
-  builtin: string
-  protected: boolean
-}
-const rulesBlocks = ref<RuleBlock[]>([])
-const confirmingRules = ref(false)
-
-/** Blocks the runtime leans on: the parser and the safety floor. */
-const PROTECTED_TAGS = ['capability_boundary', 'tools_usage_policy']
-
-/** The built-in text, for the "insert default" buttons and the protocol block. */
-const promptDefaults = ref({ systemPrompt: '', agentRules: '', protocol: '' })
-
 /** What the conversation runs on. */
 const boundId = ref<string | null>(null)
 const boundName = ref('Built-in default')
@@ -521,16 +538,63 @@ function markPrompt() {
   status.value = ''
 }
 
-/** Splits rules text into `<tag>` blocks, keeping any untagged text as a block of its own. */
+/** One editable card of the agent rules; the tag is written for the reader on save. */
+interface RuleBlock {
+  /** Stable key: the tag can be renamed, the card must not be re-created by Vue. */
+  key: number
+  tag: string
+  text: string
+}
+const rulesBlocks = ref<RuleBlock[]>([])
+const confirmingRules = ref(false)
+/** Index of the card waiting for its restore confirmation. */
+const restoringRule = ref<number | null>(null)
+let ruleKeySeed = 0
+
+/** Blocks the runtime leans on: the parser, the safety floor, and the failure rules. */
+const PROTECTED_TAGS = ['capability_boundary', 'tools_usage_policy', 'tool_output_truncation', 'error_handling']
+
+/** The built-in text, for the "insert default" buttons and the protocol block. */
+const promptDefaults = ref({ systemPrompt: '', agentRules: '', protocol: '' })
+
+/** Built-in block texts, keyed by tag. */
+const defaultBlocks = computed<Map<string, string>>(() => {
+  const map = new Map<string, string>()
+  for (const block of parseRuleBlocks(promptDefaults.value.agentRules || '')) {
+    if (block.tag) map.set(block.tag, block.text)
+  }
+  return map
+})
+
+function defaultBlock(tag: string): string | null {
+  return tag ? defaultBlocks.value.get(tag) ?? null : null
+}
+
+function isProtected(tag: string): boolean {
+  return PROTECTED_TAGS.includes(tag)
+}
+
+/** Whether a card differs from the built-in text for its tag (custom cards: any text). */
+function isChanged(block: RuleBlock): boolean {
+  const builtin = defaultBlock(block.tag)
+  if (builtin == null) return block.text.trim().length > 0
+  return block.text.trim() !== builtin.trim()
+}
+
+function validTag(tag: string): boolean {
+  return /^[a-z_][a-z0-9_]*$/.test(tag)
+}
+
+/** Splits rules text into `<tag>` blocks; untagged text stays as a block of its own. */
 function parseRuleBlocks(text: string): { tag: string; text: string }[] {
   const blocks: { tag: string; text: string }[] = []
-  const pattern = /<([a-z_]+)>[\s\S]*?<\/\1>/g
+  const pattern = /<([a-z_][a-z0-9_]*)>([\s\S]*?)<\/\1>/g
   let lastEnd = 0
   let match: RegExpExecArray | null
   while ((match = pattern.exec(text)) !== null) {
     const before = text.slice(lastEnd, match.index).trim()
     if (before) blocks.push({ tag: '', text: before })
-    blocks.push({ tag: match[1], text: match[0].trim() })
+    blocks.push({ tag: match[1], text: match[2].trim() })
     lastEnd = pattern.lastIndex
   }
   const tail = text.slice(lastEnd).trim()
@@ -541,42 +605,90 @@ function parseRuleBlocks(text: string): { tag: string; text: string }[] {
 
 /** Shows [rules] (or the built-in rules when the profile has none) as editable cards. */
 function seedRules(rules: string | null | undefined) {
-  const builtinText = promptDefaults.value.agentRules || ''
-  const builtin = new Map(parseRuleBlocks(builtinText).map((block) => [block.tag, block.text]))
-  const source = (rules && rules.trim()) || builtinText
+  const source = (rules && rules.trim()) || promptDefaults.value.agentRules || ''
   rulesBlocks.value = parseRuleBlocks(source).map((block) => ({
+    key: ruleKeySeed++,
     tag: block.tag,
     text: block.text,
-    builtin: builtin.get(block.tag) ?? '',
-    protected: PROTECTED_TAGS.includes(block.tag),
   }))
 }
 
-/** The cards back into one text; blank means "keep the built-in rules". */
+/** The cards back into one text, with the tags restored; blank means "keep the built-in". */
 function rulesText(): string {
-  return rulesBlocks.value.map((block) => block.text.trim()).filter(Boolean).join('\n\n')
+  return rulesBlocks.value
+    .map((block) => {
+      const body = block.text.trim()
+      if (!block.tag.trim()) return body
+      return `<${block.tag.trim()}>\n${body}\n</${block.tag.trim()}>`
+    })
+    .filter(Boolean)
+    .join('\n\n')
 }
 
-const rulesChanged = computed(() =>
-  rulesBlocks.value.some((block) => block.text.trim() !== block.builtin.trim()),
-)
+const rulesChanged = computed(() => rulesBlocks.value.some((block) => isChanged(block)))
 
-/** Protected blocks the reader has edited, for the save confirmation. */
-const protectedChanged = computed(() =>
-  rulesBlocks.value
-    .filter((block) => block.protected && block.text.trim() !== block.builtin.trim())
-    .map((block) => block.tag || 'preamble'),
-)
+/** Protected blocks the reader has changed or removed, for the save confirmation. */
+const protectedChanged = computed(() => {
+  const changed: string[] = []
+  for (const tag of PROTECTED_TAGS) {
+    const card = rulesBlocks.value.find((block) => block.tag === tag)
+    if (!card) {
+      if (defaultBlock(tag) != null) changed.push(tag)
+      continue
+    }
+    if (isChanged(card)) changed.push(tag)
+  }
+  return changed
+})
 
 function markRules() {
   markPrompt()
 }
 
-function resetRuleBlock(index: number) {
+function addRuleBlock() {
+  rulesBlocks.value = [...rulesBlocks.value, { key: ruleKeySeed++, tag: '', text: '' }]
+  markRules()
+}
+
+function removeRuleBlock(index: number) {
+  rulesBlocks.value = rulesBlocks.value.filter((_, i) => i !== index)
+  markRules()
+}
+
+/** Asks first: the built-in text of a card can be long, and losing it is silent otherwise. */
+function restoreRuleBlock(index: number) {
+  restoringRule.value = index
+}
+
+function confirmRestore() {
+  const index = restoringRule.value
+  restoringRule.value = null
+  if (index == null) return
   const block = rulesBlocks.value[index]
-  if (!block?.builtin) return
-  block.text = block.builtin
-  markPrompt()
+  if (!block) return
+  const builtin = defaultBlock(block.tag)
+  if (builtin == null) return
+  block.text = builtin
+  markRules()
+}
+
+/**
+ * Puts every built-in block back to its default text, in the built-in order, and brings back
+ * any that were removed. Blocks the profile added are left alone.
+ */
+function restoreAllRules() {
+  const builtin = parseRuleBlocks(promptDefaults.value.agentRules || '').filter((block) => block.tag)
+  if (!builtin.length) return
+  const ok = window.confirm(
+    'Put every built-in block back to its default text? Blocks you added stay as they are.',
+  )
+  if (!ok) return
+  const custom = rulesBlocks.value.filter((block) => !block.tag || defaultBlock(block.tag) == null)
+  rulesBlocks.value = [
+    ...builtin.map((block) => ({ key: ruleKeySeed++, tag: block.tag, text: block.text })),
+    ...custom,
+  ]
+  markRules()
 }
 
 function insertDefault() {
@@ -717,6 +829,12 @@ function profileMeta(): Record<string, unknown> {
  * it — so saving on it writes a copy and hands this conversation to that copy.
  */
 async function save() {
+  const bad = rulesBlocks.value.find((block) => block.tag.trim() && !validTag(block.tag.trim()))
+  if (bad) {
+    statusIsError.value = true
+    status.value = `'${bad.tag}' is not a usable tag: use lowercase letters, digits and underscores.`
+    return
+  }
   // Editing what the runtime leans on is allowed, but it is worth one more question.
   if (protectedChanged.value.length > 0) {
     confirmingRules.value = true
@@ -1148,9 +1266,26 @@ onMounted(async () => {
   margin-bottom: 6px;
 }
 
-.rules-block-tag {
-  font-size: 12px;
+.rules-tag-input {
+  background: transparent;
+  border: 1px dashed transparent;
+  border-radius: 4px;
   color: var(--akiba-text, #e6e9f5);
+  font-size: 12px;
+  padding: 2px 5px;
+  min-width: 120px;
+  max-width: 260px;
+}
+
+.rules-tag-input:hover,
+.rules-tag-input:focus {
+  border-color: var(--akiba-border, #333346);
+  outline: none;
+}
+
+.rules-tag-input.invalid {
+  border-color: var(--akiba-danger, #ff8f8f);
+  color: var(--akiba-danger, #ff8f8f);
 }
 
 .rules-badge {
