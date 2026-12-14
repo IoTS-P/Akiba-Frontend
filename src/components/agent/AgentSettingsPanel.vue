@@ -169,23 +169,77 @@
             </div>
           </template>
 
-          <!-- Prompt: what this profile tells the agent, on top of the framework's own. -->
+          <!-- Prompt: the role and the workflow are the profile's to change; the protocol
+               block is not, because the runtime depends on it. -->
           <template v-else-if="active === 'prompt'">
             <div class="settings-block-hint">
-              Appended to the agent's system prompt for conversations on this profile. The
-              framework's own rules stay above it — this adds, it does not replace.
+              A blank box keeps the built-in text. The protocol block at the bottom always
+              applies and cannot be removed — tool calls stop working without it.
             </div>
-            <textarea
-              v-model="promptText"
-              class="settings-textarea"
-              rows="14"
-              spellcheck="false"
-              placeholder="Nothing extra. Leave blank to keep the agent's own prompt."
-              @input="markPrompt"
-            />
-            <div class="settings-block-hint">
-              {{ promptText.trim().length }} characters.
+
+            <div class="settings-block">
+              <div class="settings-block-title">Role</div>
+              <div class="settings-block-hint">
+                Who the agent is and what it is for. The built-in text pins it to binary
+                analysis; replace it when that is not what this profile is for.
+              </div>
+              <textarea
+                v-model="roleText"
+                class="settings-textarea"
+                rows="8"
+                spellcheck="false"
+                placeholder="Built-in role definition (leave blank to keep it)"
+                @input="markPrompt"
+              />
+              <div class="settings-row-actions">
+                <button type="button" class="settings-btn ghost" :disabled="!promptDefaults.role" @click="insertDefault('role')">
+                  Insert built-in role
+                </button>
+                <button type="button" class="settings-btn ghost" :disabled="!roleText" @click="clearField('role')">Clear</button>
+              </div>
             </div>
+
+            <div class="settings-block">
+              <div class="settings-block-title">Workflow</div>
+              <div class="settings-block-hint">
+                How the agent is expected to work: tool order, retries, error handling, what to
+                check first. Blank keeps the built-in rules.
+              </div>
+              <textarea
+                v-model="workflowText"
+                class="settings-textarea"
+                rows="10"
+                spellcheck="false"
+                placeholder="Built-in workflow rules (leave blank to keep them)"
+                @input="markPrompt"
+              />
+              <div class="settings-row-actions">
+                <button type="button" class="settings-btn ghost" :disabled="!promptDefaults.workflow" @click="insertDefault('workflow')">
+                  Insert built-in workflow
+                </button>
+                <button type="button" class="settings-btn ghost" :disabled="!workflowText" @click="clearField('workflow')">Clear</button>
+              </div>
+            </div>
+
+            <div class="settings-block">
+              <div class="settings-block-title">Extra instructions</div>
+              <div class="settings-block-hint">
+                Appended after everything else, for notes that only matter for this profile.
+              </div>
+              <textarea
+                v-model="promptText"
+                class="settings-textarea"
+                rows="6"
+                spellcheck="false"
+                placeholder="Nothing extra."
+                @input="markPrompt"
+              />
+            </div>
+
+            <details class="settings-details">
+              <summary>Always applied: the protocol block</summary>
+              <pre class="settings-pre">{{ promptDefaults.protocol || 'Unavailable.' }}</pre>
+            </details>
           </template>
 
           <!-- Tools: the catalogue the build offers, with the risk it carries. -->
@@ -327,6 +381,11 @@ const enabledSkills = ref(new Set<string>())
 const iterations = ref<number | null>(null)
 /** The profile's own instructions; empty adds nothing. */
 const promptText = ref('')
+/** Role and workflow the profile replaces; empty keeps the built-in text. */
+const roleText = ref('')
+const workflowText = ref('')
+/** The built-in text, for the "insert default" buttons and the protocol block. */
+const promptDefaults = ref({ role: '', workflow: '', protocol: '' })
 
 /** What the conversation runs on. */
 const boundId = ref<string | null>(null)
@@ -421,6 +480,18 @@ function markPrompt() {
   status.value = ''
 }
 
+function insertDefault(which: 'role' | 'workflow') {
+  if (which === 'role') roleText.value = promptDefaults.value.role
+  else workflowText.value = promptDefaults.value.workflow
+  markPrompt()
+}
+
+function clearField(which: 'role' | 'workflow') {
+  if (which === 'role') roleText.value = ''
+  else workflowText.value = ''
+  markPrompt()
+}
+
 function toggleTool(name: string) {
   const next = new Set(enabledTools.value)
   if (next.has(name)) next.delete(name)
@@ -451,6 +522,8 @@ async function applyProfile(assetId: string | null) {
     editName.value = 'Built-in default'
     iterations.value = null
     promptText.value = ''
+    roleText.value = ''
+    workflowText.value = ''
     enableEverything()
     return
   }
@@ -463,6 +536,8 @@ async function applyProfile(assetId: string | null) {
   }
   iterations.value = typeof meta.maxIterations === 'number' ? meta.maxIterations : null
   promptText.value = response.data.body ?? ''
+  roleText.value = typeof meta.role === 'string' ? meta.role : ''
+  workflowText.value = typeof meta.workflow === 'string' ? meta.workflow : ''
   const tools = allowOf('tools')
   const skills = allowOf('skills')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
@@ -531,6 +606,8 @@ function profileMeta(): Record<string, unknown> {
     skills: { allow: [...enabledSkills.value].sort() },
   }
   if (iterations.value != null) meta.maxIterations = iterations.value
+  if (roleText.value.trim()) meta.role = roleText.value
+  if (workflowText.value.trim()) meta.workflow = workflowText.value
   return meta
 }
 
@@ -763,8 +840,16 @@ watch(
   },
 )
 
-onMounted(() => {
+onMounted(async () => {
   void loadProfiles()
+  // The defaults make "insert the built-in text" possible; failing to fetch them only costs
+  // that button, so it must not block the panel.
+  try {
+    const response = await agentApi.getAgentPromptDefaults()
+    promptDefaults.value = response.data
+  } catch {
+    /* the editor still works, it just cannot prefill */
+  }
   void load()
 })
 </script>
@@ -925,6 +1010,35 @@ onMounted(() => {
 
 .settings-status.error {
   color: var(--akiba-danger, #ff8f8f);
+}
+
+.settings-row-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.settings-details {
+  margin-top: 18px;
+  font-size: 11.5px;
+  color: var(--akiba-muted, #9aa3b8);
+}
+
+.settings-details summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.settings-pre {
+  margin: 6px 0 0;
+  padding: 9px 10px;
+  max-height: 260px;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: color-mix(in srgb, var(--akiba-text, #e6e9f5) 4%, transparent);
+  border: 1px solid var(--akiba-border, #333346);
+  border-radius: 6px;
+  font-family: var(--akiba-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
 }
 
 .settings-textarea {
