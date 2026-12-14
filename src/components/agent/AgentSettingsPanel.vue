@@ -147,6 +147,7 @@
                   does not pin it.
                 </div>
               </template>
+
               <template v-else>
                 <div class="settings-kv">
                   <span class="settings-k">Default model</span>
@@ -313,6 +314,55 @@
 
           </template>
 
+          <template v-else-if="active === 'hooks'">
+            <div class="settings-heading">
+              <div>
+                <div class="settings-title">Hooks</div>
+                <div class="settings-subtitle">A script that may act at each point of a turn.</div>
+              </div>
+              <span class="settings-chip" :class="{ on: !!hooksScript.trim() }">
+                {{ hooksScript.trim() ? 'set' : 'none' }}
+              </span>
+            </div>
+
+            <div class="settings-block">
+              <div class="settings-block-title">Script</div>
+              <div class="settings-block-hint">
+                Define <code>class Hooks</code> with one method per point. A method takes
+                <code>ctx: Map&lt;String, Any?&gt;</code> and returns directions, any of
+                <code>userMessages</code>, <code>systemPromptAppend</code>, <code>rejectAnswer</code>,
+                <code>skipCurrentAction</code>, <code>blockCurrentAction</code>,
+                <code>forceCompaction</code>, <code>loopBreakReason</code>. A point without a method
+                does nothing. Each call gets two seconds; a hook that throws is logged and ignored —
+                a hook is advice, never a precondition, and it cannot stop a turn on its own.
+              </div>
+              <textarea
+                v-model="hooksScript"
+                class="settings-textarea rules-block-text"
+                rows="16"
+                spellcheck="false"
+                :disabled="isBuiltin"
+                placeholder="class Hooks {&#10;    fun beforeChat(ctx: Map<String, Any?>): Map<String, Any?> = mapOf(&#10;        &quot;userMessages&quot; to listOf(&quot;Open the loader before reading symbols.&quot;),&#10;    )&#10;}"
+                @input="markPrompt"
+              />
+            </div>
+
+            <div class="settings-block">
+              <div class="settings-block-title">Points and what they receive</div>
+              <table class="settings-table">
+                <thead>
+                  <tr><th>Point</th><th>Context keys</th></tr>
+                </thead>
+                <tbody>
+                  <tr v-for="point in hookPoints" :key="point.name">
+                    <td><code>{{ point.name }}</code></td>
+                    <td>{{ point.keys }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+
           <!-- Tools: the catalogue the build offers, with the risk it carries. -->
           <template v-else-if="active === 'tools'">
             <div v-if="scope === 'defaults'" class="settings-scope-note">
@@ -441,7 +491,7 @@ const capabilities = ref<AgentCapabilities>({
 })
 const loading = ref(true)
 const error = ref('')
-const active = ref<'overview' | 'prompt' | 'tools' | 'skills' | 'scripts'>('overview')
+const active = ref<'overview' | 'prompt' | 'hooks' | 'tools' | 'skills' | 'scripts'>('overview')
 const scope = ref<'conversation' | 'defaults'>('conversation')
 const query = ref('')
 
@@ -490,6 +540,23 @@ const scopeSubtitle = computed(() =>
 const defaultModelLabel = computed(() =>
   props.defaultModelName?.trim() || 'The default configured for this instance',
 )
+/** The profile's hook script, empty when it has none. */
+const hooksScript = ref('')
+
+/** What each lifecycle point hands a hook; documentation, not data. */
+const hookPoints = [
+  { name: 'beforeRun', keys: 'sessionId' },
+  { name: 'beforeIteration', keys: 'sessionId' },
+  { name: 'beforeChat', keys: 'sessionId' },
+  { name: 'afterAssistantMessage', keys: 'sessionId, assistantText' },
+  { name: 'beforeToolCalls', keys: 'sessionId, toolCalls' },
+  { name: 'beforeToolExecution', keys: 'sessionId, toolName, toolArgs' },
+  { name: 'afterToolExecution', keys: 'sessionId, toolName, toolArgs, result' },
+  { name: 'afterNoAction', keys: 'sessionId, assistantText' },
+  { name: 'validateAnswer', keys: 'sessionId, assistantText, answer' },
+  { name: 'validatePark', keys: 'sessionId, assistantText' },
+]
+
 /** The built-in default has no row to write to: it is shown, not edited. */
 const isBuiltin = computed(() => editTarget.value === '')
 
@@ -499,6 +566,7 @@ const editingElsewhere = computed(() => editTarget.value !== (boundId.value ?? '
 const sections = computed(() => [
   { id: 'overview' as const, label: 'Overview', count: null as number | null },
   { id: 'prompt' as const, label: 'Prompt', count: null as number | null },
+  { id: 'hooks' as const, label: 'Hooks', count: null as number | null },
   { id: 'tools' as const, label: 'Tools', count: capabilities.value.tools.length },
   { id: 'skills' as const, label: 'Skills', count: capabilities.value.skills.length },
   { id: 'scripts' as const, label: 'Scripts', count: capabilities.value.scripts.length },
@@ -712,6 +780,7 @@ function restoreAllRules() {
 
 function insertDefault() {
   systemPromptText.value = promptDefaults.value.systemPrompt
+  hooksScript.value = ''
   markPrompt()
 }
 
@@ -766,6 +835,7 @@ async function applyProfile(assetId: string | null) {
   promptText.value = response.data.body ?? ''
   systemPromptText.value = typeof meta.systemPrompt === 'string' ? meta.systemPrompt : ''
   seedRules(typeof meta.agentRules === 'string' ? meta.agentRules : null)
+  hooksScript.value = typeof meta.hooksScript === 'string' ? meta.hooksScript : ''
   const tools = allowOf('tools')
   const skills = allowOf('skills')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
@@ -838,6 +908,7 @@ function profileMeta(): Record<string, unknown> {
   // Only when a card was actually edited: otherwise the profile keeps following the built-in
   // rules instead of freezing a copy of them.
   if (rulesChanged.value) meta.agentRules = rulesText()
+  if (hooksScript.value.trim()) meta.hooksScript = hooksScript.value
   return meta
 }
 
