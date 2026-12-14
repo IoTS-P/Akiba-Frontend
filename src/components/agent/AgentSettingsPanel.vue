@@ -171,54 +171,81 @@
 
           <!-- Prompt: the role and the workflow are the profile's to change; the protocol
                block is not, because the runtime depends on it. -->
+          <!-- Prompt: the system prompt and the agent rules are the profile's to change.
+               Blocks that the runtime depends on are marked and confirmed before saving. -->
           <template v-else-if="active === 'prompt'">
             <div class="settings-block-hint">
-              A blank box keeps the built-in text. The protocol block at the bottom always
-              applies and cannot be removed — tool calls stop working without it.
+              A blank box keeps the built-in text. Blocks marked
+              <span class="rules-badge protected">mostly fixed</span> are what the runtime relies
+              on; you may edit them, but saving asks again.
             </div>
 
             <div class="settings-block">
-              <div class="settings-block-title">Role</div>
+              <div class="settings-block-title">System prompt</div>
               <div class="settings-block-hint">
                 Who the agent is and what it is for. The built-in text pins it to binary
                 analysis; replace it when that is not what this profile is for.
               </div>
               <textarea
-                v-model="roleText"
+                v-model="systemPromptText"
                 class="settings-textarea"
                 rows="8"
                 spellcheck="false"
-                placeholder="Built-in role definition (leave blank to keep it)"
+                placeholder="Built-in system prompt (leave blank to keep it)"
                 @input="markPrompt"
               />
               <div class="settings-row-actions">
-                <button type="button" class="settings-btn ghost" :disabled="!promptDefaults.role" @click="insertDefault('role')">
-                  Insert built-in role
+                <button type="button" class="settings-btn ghost" :disabled="!promptDefaults.systemPrompt" @click="insertDefault()">
+                  Insert built-in
                 </button>
-                <button type="button" class="settings-btn ghost" :disabled="!roleText" @click="clearField('role')">Clear</button>
+                <button type="button" class="settings-btn ghost" :disabled="!systemPromptText" @click="clearField()">Clear</button>
               </div>
             </div>
 
             <div class="settings-block">
-              <div class="settings-block-title">Workflow</div>
+              <div class="settings-block-title">Agent rules</div>
               <div class="settings-block-hint">
-                How the agent is expected to work: tool order, retries, error handling, what to
-                check first. Blank keeps the built-in rules.
+                One card per block. Editing any card stores the whole rule set in this profile,
+                so later framework changes to the rules will not reach it.
+              </div>
+            </div>
+
+            <div
+              v-for="(block, index) in rulesBlocks"
+              :key="index"
+              class="rules-block"
+              :class="{ protected: block.protected, changed: block.text !== block.builtin }"
+            >
+              <div class="rules-block-head">
+                <span class="rules-block-tag mono">{{ block.tag || 'preamble' }}</span>
+                <span class="rules-badge" :class="block.protected ? 'protected' : 'tunable'">
+                  {{ block.protected ? 'mostly fixed' : 'tunable' }}
+                </span>
+                <span v-if="block.text !== block.builtin" class="rules-block-changed">edited</span>
+                <button
+                  type="button"
+                  class="settings-btn ghost rules-block-reset"
+                  :disabled="!block.builtin || block.text === block.builtin"
+                  @click="resetRuleBlock(index)"
+                >Reset</button>
               </div>
               <textarea
-                v-model="workflowText"
-                class="settings-textarea"
-                rows="10"
+                v-model="block.text"
+                class="settings-textarea rules-block-text"
+                :rows="block.tag ? 6 : 3"
                 spellcheck="false"
-                placeholder="Built-in workflow rules (leave blank to keep them)"
-                @input="markPrompt"
+                @input="markRules"
               />
-              <div class="settings-row-actions">
-                <button type="button" class="settings-btn ghost" :disabled="!promptDefaults.workflow" @click="insertDefault('workflow')">
-                  Insert built-in workflow
-                </button>
-                <button type="button" class="settings-btn ghost" :disabled="!workflowText" @click="clearField('workflow')">Clear</button>
-              </div>
+            </div>
+
+            <div v-if="confirmingRules" class="rules-confirm">
+              <span>
+                You changed
+                <strong>{{ protectedChanged.join(', ') }}</strong>, which the agent depends on.
+                Save anyway?
+              </span>
+              <button type="button" class="settings-btn" @click="confirmSaveRules">Save anyway</button>
+              <button type="button" class="settings-btn ghost" @click="confirmingRules = false">Cancel</button>
             </div>
 
             <div class="settings-block">
@@ -381,11 +408,25 @@ const enabledSkills = ref(new Set<string>())
 const iterations = ref<number | null>(null)
 /** The profile's own instructions; empty adds nothing. */
 const promptText = ref('')
-/** Role and workflow the profile replaces; empty keeps the built-in text. */
-const roleText = ref('')
-const workflowText = ref('')
+/** The system prompt the profile replaces; empty keeps the built-in text. */
+const systemPromptText = ref('')
+
+/** One editable card of the agent rules. */
+interface RuleBlock {
+  tag: string
+  text: string
+  /** The built-in text for this tag, so a card can be reset on its own. */
+  builtin: string
+  protected: boolean
+}
+const rulesBlocks = ref<RuleBlock[]>([])
+const confirmingRules = ref(false)
+
+/** Blocks the runtime leans on: the parser and the safety floor. */
+const PROTECTED_TAGS = ['capability_boundary', 'tools_usage_policy']
+
 /** The built-in text, for the "insert default" buttons and the protocol block. */
-const promptDefaults = ref({ role: '', workflow: '', protocol: '' })
+const promptDefaults = ref({ systemPrompt: '', agentRules: '', protocol: '' })
 
 /** What the conversation runs on. */
 const boundId = ref<string | null>(null)
@@ -480,15 +521,71 @@ function markPrompt() {
   status.value = ''
 }
 
-function insertDefault(which: 'role' | 'workflow') {
-  if (which === 'role') roleText.value = promptDefaults.value.role
-  else workflowText.value = promptDefaults.value.workflow
+/** Splits rules text into `<tag>` blocks, keeping any untagged text as a block of its own. */
+function parseRuleBlocks(text: string): { tag: string; text: string }[] {
+  const blocks: { tag: string; text: string }[] = []
+  const pattern = /<([a-z_]+)>[\s\S]*?<\/\1>/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text)) !== null) {
+    const before = text.slice(lastEnd, match.index).trim()
+    if (before) blocks.push({ tag: '', text: before })
+    blocks.push({ tag: match[1], text: match[0].trim() })
+    lastEnd = pattern.lastIndex
+  }
+  const tail = text.slice(lastEnd).trim()
+  if (tail) blocks.push({ tag: '', text: tail })
+  if (!blocks.length && text.trim()) blocks.push({ tag: '', text: text.trim() })
+  return blocks
+}
+
+/** Shows [rules] (or the built-in rules when the profile has none) as editable cards. */
+function seedRules(rules: string | null | undefined) {
+  const builtinText = promptDefaults.value.agentRules || ''
+  const builtin = new Map(parseRuleBlocks(builtinText).map((block) => [block.tag, block.text]))
+  const source = (rules && rules.trim()) || builtinText
+  rulesBlocks.value = parseRuleBlocks(source).map((block) => ({
+    tag: block.tag,
+    text: block.text,
+    builtin: builtin.get(block.tag) ?? '',
+    protected: PROTECTED_TAGS.includes(block.tag),
+  }))
+}
+
+/** The cards back into one text; blank means "keep the built-in rules". */
+function rulesText(): string {
+  return rulesBlocks.value.map((block) => block.text.trim()).filter(Boolean).join('\n\n')
+}
+
+const rulesChanged = computed(() =>
+  rulesBlocks.value.some((block) => block.text.trim() !== block.builtin.trim()),
+)
+
+/** Protected blocks the reader has edited, for the save confirmation. */
+const protectedChanged = computed(() =>
+  rulesBlocks.value
+    .filter((block) => block.protected && block.text.trim() !== block.builtin.trim())
+    .map((block) => block.tag || 'preamble'),
+)
+
+function markRules() {
   markPrompt()
 }
 
-function clearField(which: 'role' | 'workflow') {
-  if (which === 'role') roleText.value = ''
-  else workflowText.value = ''
+function resetRuleBlock(index: number) {
+  const block = rulesBlocks.value[index]
+  if (!block?.builtin) return
+  block.text = block.builtin
+  markPrompt()
+}
+
+function insertDefault() {
+  systemPromptText.value = promptDefaults.value.systemPrompt
+  markPrompt()
+}
+
+function clearField() {
+  systemPromptText.value = ''
   markPrompt()
 }
 
@@ -522,8 +619,8 @@ async function applyProfile(assetId: string | null) {
     editName.value = 'Built-in default'
     iterations.value = null
     promptText.value = ''
-    roleText.value = ''
-    workflowText.value = ''
+    systemPromptText.value = ''
+    seedRules(null)
     enableEverything()
     return
   }
@@ -536,8 +633,8 @@ async function applyProfile(assetId: string | null) {
   }
   iterations.value = typeof meta.maxIterations === 'number' ? meta.maxIterations : null
   promptText.value = response.data.body ?? ''
-  roleText.value = typeof meta.role === 'string' ? meta.role : ''
-  workflowText.value = typeof meta.workflow === 'string' ? meta.workflow : ''
+  systemPromptText.value = typeof meta.systemPrompt === 'string' ? meta.systemPrompt : ''
+  seedRules(typeof meta.agentRules === 'string' ? meta.agentRules : null)
   const tools = allowOf('tools')
   const skills = allowOf('skills')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
@@ -606,8 +703,10 @@ function profileMeta(): Record<string, unknown> {
     skills: { allow: [...enabledSkills.value].sort() },
   }
   if (iterations.value != null) meta.maxIterations = iterations.value
-  if (roleText.value.trim()) meta.role = roleText.value
-  if (workflowText.value.trim()) meta.workflow = workflowText.value
+  if (systemPromptText.value.trim()) meta.systemPrompt = systemPromptText.value
+  // Only when a card was actually edited: otherwise the profile keeps following the built-in
+  // rules instead of freezing a copy of them.
+  if (rulesChanged.value) meta.agentRules = rulesText()
   return meta
 }
 
@@ -618,6 +717,20 @@ function profileMeta(): Record<string, unknown> {
  * it — so saving on it writes a copy and hands this conversation to that copy.
  */
 async function save() {
+  // Editing what the runtime leans on is allowed, but it is worth one more question.
+  if (protectedChanged.value.length > 0) {
+    confirmingRules.value = true
+    return
+  }
+  await performSave()
+}
+
+function confirmSaveRules() {
+  confirmingRules.value = false
+  void performSave()
+}
+
+async function performSave() {
   saving.value = true
   status.value = ''
   statusIsError.value = false
@@ -1010,6 +1123,78 @@ onMounted(async () => {
 
 .settings-status.error {
   color: var(--akiba-danger, #ff8f8f);
+}
+
+.rules-block {
+  border: 1px solid var(--akiba-border, #333346);
+  border-left: 3px solid color-mix(in srgb, var(--akiba-info, #7fb0ff) 45%, transparent);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.rules-block.protected {
+  border-left-color: color-mix(in srgb, var(--akiba-warning, #ffce80) 70%, transparent);
+}
+
+.rules-block.changed {
+  border-color: color-mix(in srgb, var(--akiba-warning, #ffce80) 35%, transparent);
+}
+
+.rules-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.rules-block-tag {
+  font-size: 12px;
+  color: var(--akiba-text, #e6e9f5);
+}
+
+.rules-badge {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-radius: 9px;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+}
+
+.rules-badge.protected {
+  color: var(--akiba-warning, #ffce80);
+}
+
+.rules-badge.tunable {
+  color: var(--akiba-muted, #9aa3b8);
+}
+
+.rules-block-changed {
+  font-size: 10.5px;
+  color: var(--akiba-warning, #ffce80);
+}
+
+.rules-block-reset {
+  margin-left: auto;
+}
+
+.rules-block-text {
+  margin-top: 2px;
+}
+
+.rules-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  margin: 4px 0 14px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--akiba-warning, #ffce80) 45%, transparent);
+  background: color-mix(in srgb, var(--akiba-warning, #ffce80) 10%, transparent);
+  color: var(--akiba-text, #e6e9f5);
+  font-size: 12px;
 }
 
 .settings-row-actions {

@@ -363,7 +363,7 @@ export const agentApi = {
 
   /** The built-in prompt text, so the editor can start from it. */
   getAgentPromptDefaults: () =>
-    api.get<{ role: string; workflow: string; protocol: string }>('/agent/prompts'),
+    api.get<{ systemPrompt: string; agentRules: string; protocol: string }>('/agent/prompts'),
 
   /** One profile in full, meta included, for editing without switching the conversation. */
   getAgentProfile: (assetId: string) =>
