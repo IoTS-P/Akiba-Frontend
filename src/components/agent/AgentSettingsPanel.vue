@@ -819,7 +819,9 @@ async function applyProfile(assetId: string | null) {
     editName.value = 'Built-in default'
     iterations.value = null
     promptText.value = ''
-    systemPromptText.value = ''
+    // The default's prompt is the one the framework compiles in, so showing it is the honest
+    // answer to "what does this profile say"; the box is read-only here.
+    systemPromptText.value = promptDefaults.value.systemPrompt
     seedRules(null)
     enableEverything()
     return
