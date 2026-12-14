@@ -346,6 +346,8 @@ export interface AgentCapabilityScript {
   name: string
   description: string
   language: string
+  /** True for the shipped library; false for scripts written in a workspace. */
+  official: boolean
   enabled: boolean
 }
 

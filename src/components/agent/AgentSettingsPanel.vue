@@ -508,11 +508,19 @@
             </div>
             <div class="settings-block-hint">
               Unticking a script hides it from search, reading and running: the agent cannot reach
-              it even if it knows the name.
+              it even if it knows the name. Left alone, a profile allows the shipped library only;
+              <strong>workspace</strong> scripts an agent wrote stay reachable as files through
+              <code>run_script</code>, which is how they were meant to be used.
             </div>
             <div class="settings-toolbar">
               <input v-model="query" class="settings-search" type="search" placeholder="Filter scripts…" />
               <span class="settings-toolbar-count">{{ filteredScripts.length }} of {{ capabilities.scripts.length }}</span>
+              <button
+                type="button"
+                class="settings-btn ghost"
+                :disabled="scope === 'defaults' || isBuiltin"
+                @click="selectOfficialScripts"
+              >Official only</button>
             </div>
             <div v-if="!capabilities.scripts.length" class="settings-note">
               The script library is empty. The agent can add one with <code>register_script</code>.
@@ -528,7 +536,9 @@
                     @change="toggleScript(script.name)"
                   />
                   <span class="settings-name mono">{{ script.name }}</span>
-                  <span class="settings-meta">{{ script.language }} · #{{ script.id }}</span>
+                  <span class="settings-meta">
+                    {{ script.official ? 'official' : 'workspace' }} · {{ script.language }} · #{{ script.id }}
+                  </span>
                 </div>
                 <div class="settings-desc">{{ script.description || 'No description.' }}</div>
               </li>
@@ -736,7 +746,7 @@ function applyCapabilitiesPreset(value: { body: string; meta: Record<string, unk
   const scripts = allowOf('scripts')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
   enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
-  enabledScripts.value = new Set(scripts ?? capabilities.value.scripts.map((script) => script.name))
+  enabledScripts.value = new Set(scripts ?? officialScriptNames.value)
   iterations.value = typeof value.meta.maxIterations === 'number' ? value.meta.maxIterations : null
   dirty.value = true
   status.value = ''
@@ -1029,11 +1039,23 @@ function toggleSkill(id: string) {
   status.value = ''
 }
 
+/** The shipped library: what a profile allows when it says nothing about scripts. */
+const officialScriptNames = computed(() =>
+  capabilities.value.scripts.filter((script) => script.official).map((script) => script.name),
+)
+
+/** Back to the shipped library only, dropping the scripts written in workspaces. */
+function selectOfficialScripts() {
+  enabledScripts.value = new Set(officialScriptNames.value)
+  dirty.value = true
+  status.value = ''
+}
+
 /** Everything the build offers, which is what the built-in default allows. */
 function enableEverything() {
   enabledTools.value = new Set(capabilities.value.tools.map((tool) => tool.name))
   enabledSkills.value = new Set(capabilities.value.skills.map((skill) => skill.id))
-  enabledScripts.value = new Set(capabilities.value.scripts.map((script) => script.name))
+  enabledScripts.value = new Set(officialScriptNames.value)
 }
 
 /** Reads one profile's allow lists, or everything for the built-in default. */
@@ -1069,7 +1091,7 @@ async function applyProfile(assetId: string | null) {
   const scripts = allowOf('scripts')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
   enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
-  enabledScripts.value = new Set(scripts ?? capabilities.value.scripts.map((script) => script.name))
+  enabledScripts.value = new Set(scripts ?? officialScriptNames.value)
 }
 
 /** Shows another profile without touching what the conversation runs on. */
