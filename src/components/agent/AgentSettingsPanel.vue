@@ -328,7 +328,7 @@
                 <div class="settings-subtitle">The loop this profile runs, and the points it offers.</div>
               </div>
               <span class="settings-chip" :class="{ on: !!hooksScript.trim() }">
-                {{ hooksScript.trim() ? 'set' : 'none' }}
+                {{ hooksScript.trim() ? `${hooksScript.trim().length} chars` : 'none' }}
               </span>
             </div>
 
@@ -375,6 +375,11 @@
                   <button
                     type="button"
                     class="settings-btn ghost"
+                    @click="plainHooks = !plainHooks"
+                  >{{ plainHooks ? 'Code editor' : 'Plain editor' }}</button>
+                  <button
+                    type="button"
+                    class="settings-btn ghost"
                     :disabled="isBuiltin || checkingHooks"
                     @click="checkHooksNow"
                   >{{ checkingHooks ? 'Checking…' : 'Check' }}</button>
@@ -392,7 +397,19 @@
                   >Clear</button>
                 </div>
               </div>
-              <div class="settings-editor">
+              <div v-if="plainHooks" class="settings-block-hint">
+                Editing without the code editor. The script is the same text either way.
+              </div>
+              <textarea
+                v-if="plainHooks"
+                class="settings-textarea rules-block-text"
+                rows="16"
+                spellcheck="false"
+                :value="hooksScript"
+                :disabled="isBuiltin"
+                @input="onHooksInput(($event.target as HTMLTextAreaElement).value)"
+              />
+              <div v-show="!plainHooks" class="settings-editor">
                 <WorkspaceEditor
                   :key="editTarget + (isBuiltin ? '-readonly' : '-editable')"
                   :model-value="hooksScript"
@@ -619,6 +636,9 @@ const defaultModelLabel = computed(() =>
 )
 /** The profile's hook script, empty when it has none. */
 const hooksScript = ref('')
+
+/** True when the reader asked for a plain text box instead of the code editor. */
+const plainHooks = ref(false)
 
 /** The text as loaded, so the tab can show whether the box has unsaved edits. */
 const hooksSaved = ref('')
