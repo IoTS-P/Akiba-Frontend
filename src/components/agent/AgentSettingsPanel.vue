@@ -61,6 +61,11 @@
       <input ref="importInput" type="file" accept=".json,application/json" class="settings-file" @change="onImportFile" />
     </div>
 
+    <div v-if="scope === 'conversation' && isBuiltin" class="settings-scope-note">
+      The built-in default is read-only. Duplicate it (or press New) to make a profile you can
+      change.
+    </div>
+
     <!-- The panel looks at one profile while the conversation runs another; saying so is
          cheaper than letting the reader wonder which ticks are in force. -->
     <div v-if="scope === 'conversation' && editingElsewhere" class="settings-scope-note">
@@ -167,6 +172,7 @@
                 min="1"
                 max="200"
                 placeholder="agent default"
+                :disabled="isBuiltin"
                 @input="markIterations"
               />
             </div>
@@ -207,13 +213,14 @@
                 rows="8"
                 spellcheck="false"
                 placeholder="Built-in system prompt (leave blank to keep it)"
+                :disabled="isBuiltin"
                 @input="markPrompt"
               />
               <div class="settings-row-actions">
-                <button type="button" class="settings-btn ghost" :disabled="!promptDefaults.systemPrompt" @click="insertDefault()">
+                <button type="button" class="settings-btn ghost" :disabled="isBuiltin || !promptDefaults.systemPrompt" @click="insertDefault()">
                   Insert built-in
                 </button>
-                <button type="button" class="settings-btn ghost" :disabled="!systemPromptText" @click="clearField()">Clear</button>
+                <button type="button" class="settings-btn ghost" :disabled="isBuiltin || !systemPromptText" @click="clearField()">Clear</button>
               </div>
             </div>
 
@@ -225,11 +232,11 @@
                 rules will not reach it.
               </div>
               <div class="settings-row-actions">
-                <button type="button" class="settings-btn ghost" @click="addRuleBlock">Add block</button>
+                <button type="button" class="settings-btn ghost" :disabled="isBuiltin" @click="addRuleBlock">Add block</button>
                 <button
                   type="button"
                   class="settings-btn ghost"
-                  :disabled="!promptDefaults.agentRules"
+                  :disabled="isBuiltin || !promptDefaults.agentRules"
                   @click="restoreAllRules"
                 >Restore all defaults</button>
               </div>
@@ -248,6 +255,7 @@
                   :class="{ invalid: block.tag && !validTag(block.tag) }"
                   spellcheck="false"
                   placeholder="no tag"
+                  :disabled="isBuiltin"
                   @input="markRules"
                 />
                 <span class="rules-badge" :class="isProtected(block.tag) ? 'protected' : 'tunable'">
@@ -258,13 +266,14 @@
                   v-if="defaultBlock(block.tag)"
                   type="button"
                   class="settings-btn ghost rules-block-reset"
-                  :disabled="block.text.trim() === defaultBlock(block.tag)?.trim()"
+                  :disabled="isBuiltin || block.text.trim() === defaultBlock(block.tag)?.trim()"
                   @click="restoreRuleBlock(index)"
                 >Restore default</button>
                 <button
                   type="button"
                   class="settings-btn ghost"
                   title="Remove this block"
+                  :disabled="isBuiltin"
                   @click="removeRuleBlock(index)"
                 >✕</button>
               </div>
@@ -273,6 +282,7 @@
                 class="settings-textarea rules-block-text"
                 :rows="block.tag ? 6 : 3"
                 spellcheck="false"
+                :disabled="isBuiltin"
                 @input="markRules"
               />
               <!-- The question belongs to this card: at the bottom of a long list it reads as
@@ -295,6 +305,7 @@
                 rows="6"
                 spellcheck="false"
                 placeholder="Nothing extra."
+                :disabled="isBuiltin"
                 @input="markPrompt"
               />
             </div>
@@ -322,7 +333,7 @@
                     class="settings-check"
                     type="checkbox"
                     :checked="enabledTools.has(tool.name)"
-                    :disabled="scope === 'defaults'"
+                    :disabled="scope === 'defaults' || isBuiltin"
                     @change="toggleTool(tool.name)"
                   />
                   <span class="settings-name mono">{{ tool.name }}</span>
@@ -355,7 +366,7 @@
                     class="settings-check"
                     type="checkbox"
                     :checked="enabledSkills.has(skill.id)"
-                    :disabled="scope === 'defaults'"
+                    :disabled="scope === 'defaults' || isBuiltin"
                     @change="toggleSkill(skill.id)"
                   />
                   <span class="settings-name mono">{{ skill.id }}</span>
@@ -482,6 +493,9 @@ const scopeSubtitle = computed(() =>
 const defaultModelLabel = computed(() =>
   props.defaultModelName?.trim() || 'The default configured for this instance',
 )
+/** The built-in default has no row to write to: it is shown, not edited. */
+const isBuiltin = computed(() => editTarget.value === '')
+
 /** True when the panel is looking at a profile the conversation is not running on. */
 const editingElsewhere = computed(() => editTarget.value !== (boundId.value ?? ''))
 
@@ -1401,6 +1415,12 @@ onMounted(async () => {
   border: 1px solid var(--akiba-border, #333346);
   border-radius: 6px;
   font-family: var(--akiba-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.settings-textarea:disabled,
+.rules-tag-input:disabled {
+  opacity: 0.75;
+  cursor: not-allowed;
 }
 
 .settings-textarea {
