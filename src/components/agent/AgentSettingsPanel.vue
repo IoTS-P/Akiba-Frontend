@@ -394,6 +394,7 @@
               </div>
               <div class="settings-editor">
                 <WorkspaceEditor
+                  :key="editTarget + (isBuiltin ? '-readonly' : '-editable')"
                   :model-value="hooksScript"
                   language="kotlin"
                   uri="hooks.kts"
@@ -402,7 +403,11 @@
                   @save="save"
                 />
               </div>
-              <div v-if="isBuiltin" class="settings-block-hint">
+              <div v-if="isBuiltin && !hooksScript.trim()" class="settings-block-hint warn">
+                The default script did not arrive with the rest of the panel — reload the page
+                once. The box stays read-only either way.
+              </div>
+              <div v-else-if="isBuiltin" class="settings-block-hint">
                 This is the script the built-in default shows. It runs only once a profile copies
                 it — the default itself stores no script.
               </div>
@@ -702,7 +707,7 @@ function applyPromptPreset(value: { body: string; meta: Record<string, unknown> 
 }
 
 function applyIterationPreset(value: { body: string; meta: Record<string, unknown> }) {
-  hooksScript.value = value.body
+  hooksScript.value = value.body ?? ''
   markPrompt()
 }
 
