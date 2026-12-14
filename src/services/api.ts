@@ -363,7 +363,16 @@ export const agentApi = {
 
   /** The built-in prompt text, so the editor can start from it. */
   getAgentPromptDefaults: () =>
-    api.get<{ systemPrompt: string; agentRules: string; protocol: string }>('/agent/prompts'),
+    api.get<{ systemPrompt: string; agentRules: string; protocol: string; hookScript: string }>(
+      '/agent/prompts',
+    ),
+
+  /** Compiles a hooks script; the compiler's complaints come back with line numbers. */
+  checkAgentHooks: (source: string) =>
+    api.post<{ ok: boolean; problems: { line: number | null; message: string }[] }>(
+      '/agent/hooks/check',
+      { source },
+    ),
 
   /** One profile in full, meta included, for editing without switching the conversation. */
   getAgentProfile: (assetId: string) =>

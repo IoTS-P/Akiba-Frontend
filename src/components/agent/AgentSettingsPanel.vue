@@ -336,15 +336,48 @@
                 does nothing. Each call gets two seconds; a hook that throws is logged and ignored —
                 a hook is advice, never a precondition, and it cannot stop a turn on its own.
               </div>
-              <textarea
-                v-model="hooksScript"
-                class="settings-textarea rules-block-text"
-                rows="16"
-                spellcheck="false"
-                :disabled="isBuiltin"
-                placeholder="class Hooks {&#10;    fun beforeChat(ctx: Map<String, Any?>): Map<String, Any?> = mapOf(&#10;        &quot;userMessages&quot; to listOf(&quot;Open the loader before reading symbols.&quot;),&#10;    )&#10;}"
-                @input="markPrompt"
-              />
+              <!-- A tab around the editor: the file has a name, so it reads as one the agent
+                   will load rather than a text field. -->
+              <div class="settings-tabbar">
+                <div class="settings-tab" :class="{ active: true }">
+                  <span class="settings-tab-name">Hooks.kts</span>
+                  <span v-if="hooksDirty" class="settings-tab-dot" />
+                </div>
+                <div class="settings-tabbar-actions">
+                  <button
+                    type="button"
+                    class="settings-btn ghost"
+                    :disabled="isBuiltin || checkingHooks"
+                    @click="checkHooksNow"
+                  >{{ checkingHooks ? 'Checking…' : 'Check' }}</button>
+                  <button
+                    type="button"
+                    class="settings-btn ghost"
+                    :disabled="isBuiltin || !promptDefaults.hookScript"
+                    @click="copyBuiltinHooks"
+                  >Copy built-in</button>
+                  <button
+                    type="button"
+                    class="settings-btn ghost"
+                    :disabled="isBuiltin || !hooksScript.trim()"
+                    @click="clearHooks"
+                  >Clear</button>
+                </div>
+              </div>
+              <div class="settings-editor">
+                <WorkspaceEditor
+                  :model-value="hooksScript"
+                  language="kotlin"
+                  uri="hooks.kts"
+                  :read-only="isBuiltin"
+                  @update:model-value="onHooksInput"
+                  @save="save"
+                />
+              </div>
+              <div v-if="isBuiltin" class="settings-block-hint">
+                This is the script the built-in default shows. It runs only once a profile copies
+                it — the default itself stores no script.
+              </div>
             </div>
 
             <div class="settings-block">
@@ -543,6 +576,71 @@ const defaultModelLabel = computed(() =>
 /** The profile's hook script, empty when it has none. */
 const hooksScript = ref('')
 
+/** The text as loaded, so the tab can show whether the box has unsaved edits. */
+const hooksSaved = ref('')
+
+const hooksDirty = computed(() => hooksScript.value !== hooksSaved.value)
+
+function onHooksInput(value: string) {
+  hooksScript.value = value
+  markPrompt()
+}
+
+/** Set while the compiler is being asked about the script. */
+const checkingHooks = ref(false)
+
+/**
+ * Asks the server whether the script compiles, before it is saved.
+ *
+ * Saving a script that does not compile would leave the profile looking configured while the
+ * turn quietly ran on the default harness; the answer belongs on screen, with the line number.
+ */
+async function auditHooks(force = false): Promise<boolean> {
+  const source = hooksScript.value.trim()
+  // Compiling costs a second; an unchanged script was already accepted by the compiler.
+  if (!source || (!force && !hooksDirty.value)) return true
+  checkingHooks.value = true
+  try {
+    const response = await agentApi.checkAgentHooks(hooksScript.value)
+    if (response.data.ok) return true
+    const lines = response.data.problems
+      .slice(0, 3)
+      .map((problem) => (problem.line ? `line ${problem.line}: ${problem.message}` : problem.message))
+    const more = response.data.problems.length > 3 ? ` (+${response.data.problems.length - 3} more)` : ''
+    statusIsError.value = true
+    status.value = `Hooks.kts does not compile — ${lines.join('; ')}${more}`
+    return false
+  } catch (e: any) {
+    statusIsError.value = true
+    status.value = e?.response?.data?.error || e?.message || 'Could not check the hooks script.'
+    return false
+  } finally {
+    checkingHooks.value = false
+  }
+}
+
+/** The Check button: the same audit, with a plain answer when it is clean. */
+async function checkHooksNow() {
+  statusIsError.value = false
+  status.value = ''
+  if (!hooksScript.value.trim()) {
+    status.value = 'Nothing to check: the box is empty.'
+    return
+  }
+  if (await auditHooks(true)) status.value = 'Hooks.kts compiles.'
+}
+
+/** Brings the built-in example into this profile; the profile then owns its copy. */
+function copyBuiltinHooks() {
+  hooksScript.value = promptDefaults.value.hookScript
+  markPrompt()
+}
+
+function clearHooks() {
+  hooksScript.value = ''
+  markPrompt()
+}
+
 /** What each lifecycle point hands a hook; documentation, not data. */
 const hookPoints = [
   { name: 'beforeRun', keys: 'sessionId' },
@@ -642,7 +740,7 @@ const PROTECTED_TAGS = [
 ]
 
 /** The built-in text, for the "insert default" buttons and the protocol block. */
-const promptDefaults = ref({ systemPrompt: '', agentRules: '', protocol: '' })
+const promptDefaults = ref({ systemPrompt: '', agentRules: '', protocol: '', hookScript: '' })
 
 /** Built-in block texts, keyed by tag. */
 const defaultBlocks = computed<Map<string, string>>(() => {
@@ -838,6 +936,7 @@ async function applyProfile(assetId: string | null) {
   systemPromptText.value = typeof meta.systemPrompt === 'string' ? meta.systemPrompt : ''
   seedRules(typeof meta.agentRules === 'string' ? meta.agentRules : null)
   hooksScript.value = typeof meta.hooksScript === 'string' ? meta.hooksScript : ''
+  hooksSaved.value = hooksScript.value
   const tools = allowOf('tools')
   const skills = allowOf('skills')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
@@ -927,6 +1026,7 @@ async function save() {
     status.value = `'${bad.tag}' is not a usable tag: use lowercase letters, digits and underscores.`
     return
   }
+  if (!(await auditHooks())) return
   // Editing what the runtime leans on is allowed, but it is worth one more question.
   if (protectedChanged.value.length > 0) {
     confirmingRules.value = true
@@ -956,6 +1056,8 @@ async function performSave() {
       await gotoProfile(saved.data.assetId)
       if (props.sessionId) await agentApi.updateSession(props.sessionId, { profileId: saved.data.assetId })
       await reloadBinding()
+      dirty.value = false
+      hooksSaved.value = hooksScript.value
       status.value = `Saved as '${saved.data.name}' — this conversation now uses it.`
       return
     }
@@ -968,6 +1070,7 @@ async function performSave() {
     editName.value = saved.data.name
     await loadProfiles()
     dirty.value = false
+    hooksSaved.value = hooksScript.value
     status.value = editingElsewhere.value
       ? "Saved — this conversation keeps using its own profile until you switch."
       : 'Saved — applies from the next turn.'
@@ -1356,6 +1459,52 @@ onMounted(async () => {
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+.settings-tabbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: -1px;
+}
+
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  font-size: 12px;
+  color: var(--akiba-text-secondary, #b8c0d8);
+  background: color-mix(in srgb, var(--akiba-border, #333346) 35%, transparent);
+  border: 1px solid var(--akiba-border, #333346);
+  border-bottom-color: transparent;
+  border-radius: 6px 6px 0 0;
+}
+
+.settings-tab.active {
+  color: var(--akiba-text, #e6e9f5);
+  background: var(--vscode-editor-background, #181825);
+}
+
+.settings-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--akiba-warning, #ffce80);
+}
+
+.settings-tabbar-actions {
+  display: flex;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+.settings-editor {
+  height: 340px;
+  border: 1px solid var(--akiba-border, #333346);
+  border-radius: 0 6px 6px 6px;
+  overflow: hidden;
 }
 
 .rules-tag-input {
