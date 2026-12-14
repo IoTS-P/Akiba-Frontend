@@ -89,6 +89,21 @@
       <button type="button" class="settings-btn ghost" @click="naming = false">Cancel</button>
     </div>
 
+    <!-- Saving over a fixed block asks here, at the top, where the Save button is. -->
+    <div v-if="confirmingRules" class="rules-dialog-backdrop">
+      <div class="rules-dialog">
+        <div class="rules-dialog-title">Blocks the agent depends on were changed</div>
+        <p class="rules-dialog-text">
+          You changed <strong>{{ protectedChanged.join(', ') }}</strong>. The parser and the
+          safety floor live in those blocks; a mistake there fails quietly.
+        </p>
+        <div class="rules-dialog-actions">
+          <button type="button" class="settings-btn ghost" @click="confirmingRules = false">Cancel</button>
+          <button type="button" class="settings-btn" @click="confirmSaveRules">Save anyway</button>
+        </div>
+      </div>
+    </div>
+
     <div class="settings-body">
       <nav class="settings-sections">
         <button
@@ -260,26 +275,13 @@
                 spellcheck="false"
                 @input="markRules"
               />
-            </div>
-
-            <div v-if="restoringRule !== null" class="rules-confirm">
-              <span>
-                Discard the current text of
-                <strong>{{ rulesBlocks[restoringRule]?.tag || 'this block' }}</strong> and put the
-                built-in text back?
-              </span>
-              <button type="button" class="settings-btn" @click="confirmRestore()">Restore</button>
-              <button type="button" class="settings-btn ghost" @click="restoringRule = null">Cancel</button>
-            </div>
-
-            <div v-if="confirmingRules" class="rules-confirm">
-              <span>
-                You changed
-                <strong>{{ protectedChanged.join(', ') }}</strong>, which the agent depends on.
-                Save anyway?
-              </span>
-              <button type="button" class="settings-btn" @click="confirmSaveRules">Save anyway</button>
-              <button type="button" class="settings-btn ghost" @click="confirmingRules = false">Cancel</button>
+              <!-- The question belongs to this card: at the bottom of a long list it reads as
+                   nothing having happened. -->
+              <div v-if="restoringRule === index" class="rules-confirm">
+                <span>Discard the current text of this block and put the built-in text back?</span>
+                <button type="button" class="settings-btn" @click="confirmRestore()">Restore</button>
+                <button type="button" class="settings-btn ghost" @click="restoringRule = null">Cancel</button>
+              </div>
             </div>
 
             <div class="settings-block">
@@ -1318,13 +1320,53 @@ onMounted(async () => {
   margin-top: 2px;
 }
 
+.rules-dialog-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 64px;
+  background: color-mix(in srgb, #000 45%, transparent);
+}
+
+.rules-dialog {
+  width: min(520px, calc(100% - 40px));
+  background: var(--vscode-editorWidget-background, #1e1e2e);
+  border: 1px solid color-mix(in srgb, var(--akiba-warning, #ffce80) 45%, transparent);
+  border-radius: 8px;
+  padding: 16px 18px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.rules-dialog-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--akiba-text, #e6e9f5);
+  margin-bottom: 8px;
+}
+
+.rules-dialog-text {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--akiba-text-secondary, #b8c0d8);
+  margin: 0 0 14px;
+}
+
+.rules-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .rules-confirm {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 9px 11px;
-  margin: 4px 0 14px;
+  padding: 8px 10px;
+  margin: 8px 0 0;
   border-radius: 6px;
   border: 1px solid color-mix(in srgb, var(--akiba-warning, #ffce80) 45%, transparent);
   background: color-mix(in srgb, var(--akiba-warning, #ffce80) 10%, transparent);
