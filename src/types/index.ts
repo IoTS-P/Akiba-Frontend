@@ -364,6 +364,8 @@ export interface AgentCapabilityProfile {
   toolsAllow: string[] | null
   skillsAllow: string[] | null
   scriptsAllow: string[] | null
+  /** Loop budget the profile asks for; null leaves the agent's own default. */
+  maxIterations?: number | null
 }
 
 export interface AgentCapabilities {

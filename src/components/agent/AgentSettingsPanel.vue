@@ -122,6 +122,10 @@
                   <span class="settings-k">Context window</span>
                   <span class="settings-v mono">{{ contextLabel }}</span>
                 </div>
+                <div class="settings-block-hint">
+                  The model belongs to the conversation and is chosen in its header; a profile
+                  does not pin it.
+                </div>
               </template>
               <template v-else>
                 <div class="settings-kv">
@@ -133,6 +137,23 @@
                   and can be switched from its header afterwards.
                 </div>
               </template>
+            </div>
+
+            <div v-if="scope === 'conversation'" class="settings-block">
+              <div class="settings-block-title">Iteration budget</div>
+              <div class="settings-block-hint">
+                How many tool-calling rounds one turn may take. Blank leaves the agent's own
+                default in place; a profile value overrides it.
+              </div>
+              <input
+                v-model.number="iterationsInput"
+                class="settings-number"
+                type="number"
+                min="1"
+                max="200"
+                placeholder="agent default"
+                @input="markIterations"
+              />
             </div>
 
             <div class="settings-block">
@@ -261,7 +282,14 @@ const props = defineProps<{
 defineEmits<{ close: [] }>()
 
 const capabilities = ref<AgentCapabilities>({
-  profile: { assetId: null, name: 'Built-in default', toolsAllow: null, skillsAllow: null, scriptsAllow: null },
+  profile: {
+    assetId: null,
+    name: 'Built-in default',
+    toolsAllow: null,
+    skillsAllow: null,
+    scriptsAllow: null,
+    maxIterations: null,
+  },
   tools: [],
   skills: [],
   scripts: [],
@@ -276,6 +304,8 @@ const query = ref('')
 /** Ticks for the profile being looked at, not necessarily the one running. */
 const enabledTools = ref(new Set<string>())
 const enabledSkills = ref(new Set<string>())
+/** Loop budget the profile asks for; null leaves the agent's own default alone. */
+const iterations = ref<number | null>(null)
 
 /** What the conversation runs on. */
 const boundId = ref<string | null>(null)
@@ -350,6 +380,20 @@ function selectScope(next: 'conversation' | 'defaults') {
   query.value = ''
 }
 
+/** The input is a string; empty means "no budget from the profile". */
+const iterationsInput = computed({
+  get: () => (iterations.value == null ? '' : String(iterations.value)),
+  set: (value: string | number) => {
+    const parsed = Number(value)
+    iterations.value = Number.isFinite(parsed) && parsed > 0 ? Math.min(200, Math.round(parsed)) : null
+  },
+})
+
+function markIterations() {
+  dirty.value = true
+  status.value = ''
+}
+
 function toggleTool(name: string) {
   const next = new Set(enabledTools.value)
   if (next.has(name)) next.delete(name)
@@ -378,6 +422,7 @@ function enableEverything() {
 async function applyProfile(assetId: string | null) {
   if (!assetId) {
     editName.value = 'Built-in default'
+    iterations.value = null
     enableEverything()
     return
   }
@@ -388,6 +433,7 @@ async function applyProfile(assetId: string | null) {
     const list = meta?.[key]?.allow
     return Array.isArray(list) ? list : null
   }
+  iterations.value = typeof meta.maxIterations === 'number' ? meta.maxIterations : null
   const tools = allowOf('tools')
   const skills = allowOf('skills')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
@@ -449,6 +495,16 @@ function reset() {
   status.value = ''
 }
 
+/** Everything a profile says about itself, in the shape the daemon stores. */
+function profileMeta(): Record<string, unknown> {
+  const meta: Record<string, unknown> = {
+    tools: { allow: [...enabledTools.value].sort() },
+    skills: { allow: [...enabledSkills.value].sort() },
+  }
+  if (iterations.value != null) meta.maxIterations = iterations.value
+  return meta
+}
+
 /**
  * Writes the ticks to the profile being edited.
  *
@@ -460,10 +516,7 @@ async function save() {
   status.value = ''
   statusIsError.value = false
   try {
-    const meta: Record<string, unknown> = {
-      tools: { allow: [...enabledTools.value].sort() },
-      skills: { allow: [...enabledSkills.value].sort() },
-    }
+    const meta = profileMeta()
     if (!editTarget.value) {
       const saved = await agentApi.saveAgentProfile({ name: `${editName.value} (copy)`, meta })
       await loadProfiles()
@@ -541,10 +594,7 @@ async function commitNew() {
   try {
     const saved = await agentApi.saveAgentProfile({
       name,
-      meta: {
-        tools: { allow: [...enabledTools.value].sort() },
-        skills: { allow: [...enabledSkills.value].sort() },
-      },
+      meta: profileMeta(),
     })
     await loadProfiles()
     await gotoProfile(saved.data.assetId)
@@ -560,10 +610,7 @@ async function duplicateProfile() {
   try {
     const saved = await agentApi.saveAgentProfile({
       name: `${editName.value} (copy)`,
-      meta: {
-        tools: { allow: [...enabledTools.value].sort() },
-        skills: { allow: [...enabledSkills.value].sort() },
-      },
+      meta: profileMeta(),
     })
     await loadProfiles()
     await gotoProfile(saved.data.assetId)
@@ -838,6 +885,16 @@ onMounted(() => {
 
 .settings-status.error {
   color: var(--akiba-danger, #ff8f8f);
+}
+
+.settings-number {
+  width: 140px;
+  background: color-mix(in srgb, var(--akiba-text, #e6e9f5) 6%, transparent);
+  border: 1px solid var(--akiba-border, #333346);
+  border-radius: 6px;
+  color: var(--akiba-text, #e6e9f5);
+  font-size: 12.5px;
+  padding: 5px 8px;
 }
 
 .settings-check {
