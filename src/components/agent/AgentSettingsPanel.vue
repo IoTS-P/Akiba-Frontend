@@ -411,8 +411,8 @@
               />
               <div v-show="!plainHooks" class="settings-editor">
                 <WorkspaceEditor
+                  ref="hooksEditor"
                   :key="editTarget + (isBuiltin ? '-readonly' : '-editable')"
-                  :model-value="hooksScript"
                   language="kotlin"
                   uri="hooks.kts"
                   :read-only="isBuiltin"
@@ -547,7 +547,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { agentApi } from '@/services/api'
 import { note } from '@/stores/notices'
 import type { AgentCapabilities, AgentProfileSummary } from '@/types'
@@ -639,6 +639,10 @@ const hooksScript = ref('')
 
 /** True when the reader asked for a plain text box instead of the code editor. */
 const plainHooks = ref(false)
+
+/** The code editor, driven through setText: the way the workspace pushes a document's text. */
+const hooksEditor = ref<{ setText: (text: string) => void } | null>(null)
+
 
 /** The text as loaded, so the tab can show whether the box has unsaved edits. */
 const hooksSaved = ref('')
@@ -1385,6 +1389,13 @@ watch(
     void load()
   },
 )
+
+// The editor is driven through setText, the same way the workspace pushes a document's text:
+// passing the script as a model prop left the box empty, and this is the path that is known to work.
+watch([hooksScript, isBuiltin, editTarget, plainHooks], async () => {
+  await nextTick()
+  hooksEditor.value?.setText(hooksScript.value ?? '')
+})
 
 onMounted(async () => {
   void loadProfiles()
