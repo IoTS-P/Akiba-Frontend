@@ -375,11 +375,6 @@
                   <button
                     type="button"
                     class="settings-btn ghost"
-                    @click="plainHooks = !plainHooks"
-                  >{{ plainHooks ? 'Code editor' : 'Plain editor' }}</button>
-                  <button
-                    type="button"
-                    class="settings-btn ghost"
                     :disabled="isBuiltin || checkingHooks"
                     @click="checkHooksNow"
                   >{{ checkingHooks ? 'Checking…' : 'Check' }}</button>
@@ -397,29 +392,17 @@
                   >Clear</button>
                 </div>
               </div>
-              <div v-if="plainHooks" class="settings-block-hint">
-                Editing without the code editor. The script is the same text either way.
-              </div>
+              <!-- A plain box: the shared Monaco component did not take its text in this panel and
+                   left an empty, uneditable area. Highlighting can come back when that is fixed. -->
               <textarea
-                v-if="plainHooks"
-                class="settings-textarea rules-block-text"
-                rows="16"
+                class="settings-textarea rules-block-text hooks-textarea"
+                rows="18"
                 spellcheck="false"
                 :value="hooksScript"
                 :disabled="isBuiltin"
+                placeholder="class Hooks {&#10;    fun afterToolExecution(ctx: Map&lt;String, Any?&gt;): Map&lt;String, Any?&gt; = emptyMap()&#10;}"
                 @input="onHooksInput(($event.target as HTMLTextAreaElement).value)"
               />
-              <div v-show="!plainHooks" class="settings-editor">
-                <WorkspaceEditor
-                  ref="hooksEditor"
-                  :key="editTarget + (isBuiltin ? '-readonly' : '-editable')"
-                  language="kotlin"
-                  uri="hooks.kts"
-                  :read-only="isBuiltin"
-                  @update:model-value="onHooksInput"
-                  @save="save"
-                />
-              </div>
               <div v-if="isBuiltin && !hooksScript.trim()" class="settings-block-hint warn">
                 The default script did not arrive with the rest of the panel — reload the page
                 once. The box stays read-only either way.
@@ -523,6 +506,10 @@
             <div v-if="scope === 'defaults'" class="settings-scope-note">
               Scripts a new conversation may run. The library is shared, so this is the same list.
             </div>
+            <div class="settings-block-hint">
+              Unticking a script hides it from search, reading and running: the agent cannot reach
+              it even if it knows the name.
+            </div>
             <div class="settings-toolbar">
               <input v-model="query" class="settings-search" type="search" placeholder="Filter scripts…" />
               <span class="settings-toolbar-count">{{ filteredScripts.length }} of {{ capabilities.scripts.length }}</span>
@@ -533,6 +520,13 @@
             <ul v-else class="settings-list">
               <li v-for="script in filteredScripts" :key="script.id" class="settings-row">
                 <div class="settings-row-head">
+                  <input
+                    class="settings-check"
+                    type="checkbox"
+                    :checked="enabledScripts.has(script.name)"
+                    :disabled="scope === 'defaults' || isBuiltin"
+                    @change="toggleScript(script.name)"
+                  />
                   <span class="settings-name mono">{{ script.name }}</span>
                   <span class="settings-meta">{{ script.language }} · #{{ script.id }}</span>
                 </div>
@@ -547,7 +541,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { agentApi } from '@/services/api'
 import { note } from '@/stores/notices'
 import type { AgentCapabilities, AgentProfileSummary } from '@/types'
@@ -592,6 +586,7 @@ const query = ref('')
 /** Ticks for the profile being looked at, not necessarily the one running. */
 const enabledTools = ref(new Set<string>())
 const enabledSkills = ref(new Set<string>())
+const enabledScripts = ref(new Set<string>())
 /** Loop budget the profile asks for; null leaves the agent's own default alone. */
 const iterations = ref<number | null>(null)
 /** The profile's own instructions; empty adds nothing. */
@@ -637,11 +632,6 @@ const defaultModelLabel = computed(() =>
 /** The profile's hook script, empty when it has none. */
 const hooksScript = ref('')
 
-/** True when the reader asked for a plain text box instead of the code editor. */
-const plainHooks = ref(false)
-
-/** The code editor, driven through setText: the way the workspace pushes a document's text. */
-const hooksEditor = ref<{ setText: (text: string) => void } | null>(null)
 
 
 /** The text as loaded, so the tab can show whether the box has unsaved edits. */
@@ -719,6 +709,7 @@ const capabilitiesPreset = computed(() => ({
   meta: {
     tools: { allow: [...enabledTools.value].sort() },
     skills: { allow: [...enabledSkills.value].sort() },
+    scripts: { allow: [...enabledScripts.value].sort() },
     maxIterations: iterations.value,
   } as Record<string, unknown>,
 }))
@@ -742,8 +733,10 @@ function applyCapabilitiesPreset(value: { body: string; meta: Record<string, unk
   }
   const tools = allowOf('tools')
   const skills = allowOf('skills')
+  const scripts = allowOf('scripts')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
   enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
+  enabledScripts.value = new Set(scripts ?? capabilities.value.scripts.map((script) => script.name))
   iterations.value = typeof value.meta.maxIterations === 'number' ? value.meta.maxIterations : null
   dirty.value = true
   status.value = ''
@@ -1018,6 +1011,15 @@ function toggleTool(name: string) {
   status.value = ''
 }
 
+function toggleScript(name: string) {
+  const next = new Set(enabledScripts.value)
+  if (next.has(name)) next.delete(name)
+  else next.add(name)
+  enabledScripts.value = next
+  dirty.value = true
+  status.value = ''
+}
+
 function toggleSkill(id: string) {
   const next = new Set(enabledSkills.value)
   if (next.has(id)) next.delete(id)
@@ -1031,6 +1033,7 @@ function toggleSkill(id: string) {
 function enableEverything() {
   enabledTools.value = new Set(capabilities.value.tools.map((tool) => tool.name))
   enabledSkills.value = new Set(capabilities.value.skills.map((skill) => skill.id))
+  enabledScripts.value = new Set(capabilities.value.scripts.map((script) => script.name))
 }
 
 /** Reads one profile's allow lists, or everything for the built-in default. */
@@ -1063,8 +1066,10 @@ async function applyProfile(assetId: string | null) {
   hooksSaved.value = hooksScript.value
   const tools = allowOf('tools')
   const skills = allowOf('skills')
+  const scripts = allowOf('scripts')
   enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
   enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
+  enabledScripts.value = new Set(scripts ?? capabilities.value.scripts.map((script) => script.name))
 }
 
 /** Shows another profile without touching what the conversation runs on. */
@@ -1127,6 +1132,7 @@ function profileMeta(): Record<string, unknown> {
   const meta: Record<string, unknown> = {
     tools: { allow: [...enabledTools.value].sort() },
     skills: { allow: [...enabledSkills.value].sort() },
+    scripts: { allow: [...enabledScripts.value].sort() },
   }
   if (iterations.value != null) meta.maxIterations = iterations.value
   if (systemPromptText.value.trim()) meta.systemPrompt = systemPromptText.value
@@ -1390,13 +1396,6 @@ watch(
   },
 )
 
-// The editor is driven through setText, the same way the workspace pushes a document's text:
-// passing the script as a model prop left the box empty, and this is the path that is known to work.
-watch([hooksScript, isBuiltin, editTarget, plainHooks], async () => {
-  await nextTick()
-  hooksEditor.value?.setText(hooksScript.value ?? '')
-})
-
 onMounted(async () => {
   void loadProfiles()
   // The defaults make "insert the built-in text" possible; failing to fetch them only costs
@@ -1649,6 +1648,18 @@ onMounted(async () => {
   display: flex;
   gap: 6px;
   padding-bottom: 4px;
+}
+
+.hooks-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  tab-size: 4;
+  min-height: 320px;
+  resize: vertical;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
 }
 
 .settings-editor {
