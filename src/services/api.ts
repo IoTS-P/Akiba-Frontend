@@ -367,6 +367,30 @@ export const agentApi = {
       '/agent/prompts',
     ),
 
+  /** Presets: one section of a profile, saved on its own. */
+  listAgentPresets: () =>
+    api.get<Record<string, { assetId: string; name: string; description: string }[]>>('/agent/presets'),
+
+  getAgentPreset: (assetId: string) =>
+    api.get<{
+      assetId: string
+      kind: string
+      name: string
+      description: string
+      body: string
+      meta: Record<string, unknown>
+    }>(`/agent/presets/${assetId}`),
+
+  saveAgentPreset: (payload: {
+    kind: 'prompt' | 'iteration' | 'capabilities'
+    name: string
+    body: string
+    meta: Record<string, unknown>
+  }) => api.post<{ assetId: string; name: string }>('/agent/presets', payload),
+
+  deleteAgentPreset: (assetId: string) =>
+    api.delete<{ deleted: number }>(`/agent/presets/${assetId}`),
+
   /** The iterations this build runs, each with the hook points it offers. */
   getAgentIterations: () =>
     api.get<{ id: string; label: string; summary: string; hooks: { name: string; context: string }[] }[]>(

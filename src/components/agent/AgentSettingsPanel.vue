@@ -203,6 +203,13 @@
               edit them, but saving asks again.
             </div>
 
+            <AgentPresetBar
+              kind="prompt"
+              :payload="promptPreset"
+              :disabled="isBuiltin"
+              @apply="applyPromptPreset"
+            />
+
             <div class="settings-block">
               <div class="settings-block-title">System prompt</div>
               <div class="settings-block-hint">
@@ -325,6 +332,13 @@
               </span>
             </div>
 
+            <AgentPresetBar
+              kind="iteration"
+              :payload="iterationPreset"
+              :disabled="isBuiltin"
+              @apply="applyIterationPreset"
+            />
+
             <div class="settings-block">
               <div class="settings-block-title">Iteration</div>
               <div v-if="iterationSpecs.length" class="settings-kv">
@@ -421,6 +435,12 @@
               What a new conversation starts with. Until profiles exist this is the same
               built-in catalogue this conversation is using.
             </div>
+            <AgentPresetBar
+              kind="capabilities"
+              :payload="capabilitiesPreset"
+              :disabled="isBuiltin"
+              @apply="applyCapabilitiesPreset"
+            />
             <div class="settings-toolbar">
               <input v-model="query" class="settings-search" type="search" placeholder="Filter tools…" />
               <span class="settings-toolbar-count">{{ filteredTools.length }} of {{ capabilities.tools.length }}</span>
@@ -649,9 +669,60 @@ async function checkHooksNow() {
   if (await auditHooks(true)) status.value = 'Hooks.kts compiles.'
 }
 
+/** What the prompt section would save: the system prompt and rules live in meta, extras in body. */
+const promptPreset = computed(() => ({
+  body: promptText.value,
+  meta: {
+    ...(systemPromptText.value.trim() ? { systemPrompt: systemPromptText.value } : {}),
+    ...(rulesChanged.value ? { agentRules: rulesText() } : {}),
+  } as Record<string, unknown>,
+}))
+
+/** The hook script is the iteration preset; the loop it was written for travels with it. */
+const iterationPreset = computed(() => ({
+  body: hooksScript.value,
+  meta: { iteration: currentIteration.value?.id ?? 'react' } as Record<string, unknown>,
+}))
+
+/** Tools, skills and the budget: what a conversation is allowed to do. */
+const capabilitiesPreset = computed(() => ({
+  body: '',
+  meta: {
+    tools: { allow: [...enabledTools.value].sort() },
+    skills: { allow: [...enabledSkills.value].sort() },
+    maxIterations: iterations.value,
+  } as Record<string, unknown>,
+}))
+
+function applyPromptPreset(value: { body: string; meta: Record<string, unknown> }) {
+  promptText.value = value.body
+  systemPromptText.value = typeof value.meta.systemPrompt === 'string' ? value.meta.systemPrompt : ''
+  seedRules(typeof value.meta.agentRules === 'string' ? value.meta.agentRules : null)
+  markRules()
+}
+
+function applyIterationPreset(value: { body: string; meta: Record<string, unknown> }) {
+  hooksScript.value = value.body
+  markPrompt()
+}
+
+function applyCapabilitiesPreset(value: { body: string; meta: Record<string, unknown> }) {
+  const allowOf = (key: string): string[] | null => {
+    const list = (value.meta[key] as { allow?: unknown } | undefined)?.allow
+    return Array.isArray(list) ? (list as string[]) : null
+  }
+  const tools = allowOf('tools')
+  const skills = allowOf('skills')
+  enabledTools.value = new Set(tools ?? capabilities.value.tools.map((tool) => tool.name))
+  enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
+  iterations.value = typeof value.meta.maxIterations === 'number' ? value.meta.maxIterations : null
+  dirty.value = true
+  status.value = ''
+}
+
 /** Brings the built-in example into this profile; the profile then owns its copy. */
 function copyBuiltinHooks() {
-  hooksScript.value = promptDefaults.value.hookScript
+  hooksScript.value = promptDefaults.value.hookScript ?? ''
   markPrompt()
 }
 
@@ -942,7 +1013,7 @@ async function applyProfile(assetId: string | null) {
     // The default's prompt is the one the framework compiles in, so showing it is the honest
     // answer to "what does this profile say"; the box is read-only here.
     systemPromptText.value = promptDefaults.value.systemPrompt
-    hooksScript.value = promptDefaults.value.hookScript
+    hooksScript.value = promptDefaults.value.hookScript ?? ''
     hooksSaved.value = hooksScript.value
     seedRules(null)
     enableEverything()
@@ -1300,7 +1371,7 @@ onMounted(async () => {
     // The built-in default's script arrives with the defaults, so a conversation already bound
     // to it can be showing an empty box by this point; fill it in now.
     if (editTarget.value === '' && !hooksSaved.value) {
-      hooksScript.value = promptDefaults.value.hookScript
+      hooksScript.value = promptDefaults.value.hookScript ?? ''
       hooksSaved.value = hooksScript.value
     }
   } catch {

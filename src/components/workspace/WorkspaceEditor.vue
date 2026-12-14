@@ -52,6 +52,9 @@ onMounted(() => {
     value: props.modelValue || '',
     language: props.language,
     theme: 'vs-dark',
+    // Monaco warns that it cannot find the stylesheet when the editor mounts inside a panel that
+    // is still hidden; the warning is noise here, the layout is fixed by automaticLayout.
+    fixedOverflowWidgets: true,
     readOnly: props.readOnly,
     automaticLayout: true,
     minimap: { enabled: false },
@@ -95,6 +98,12 @@ watch(() => props.uri, () => writeText(props.modelValue))
 watch(() => props.modelValue, value => {
   if (!editor || editor.getValue() === value) return
   writeText(value)
+})
+
+// readOnly is a prop, not a creation option only: switching from a read-only document to an
+// editable one used to leave the editor refusing every keystroke.
+watch(() => props.readOnly, readOnly => {
+  editor?.updateOptions({ readOnly })
 })
 
 watch(() => props.language, language => {
