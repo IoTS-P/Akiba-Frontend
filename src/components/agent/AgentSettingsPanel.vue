@@ -198,7 +198,8 @@
             <div class="settings-block-hint">
               A blank box keeps the built-in text. Blocks marked
               <span class="rules-badge protected">mostly fixed</span> are what the runtime relies
-              on; you may edit them, but saving asks again.
+              on — the protocol block especially, since it defines the tool-call shape; you may
+              edit them, but saving asks again.
             </div>
 
             <div class="settings-block">
@@ -310,10 +311,6 @@
               />
             </div>
 
-            <details class="settings-details">
-              <summary>Always applied: the protocol block</summary>
-              <pre class="settings-pre">{{ promptDefaults.protocol || 'Unavailable.' }}</pre>
-            </details>
           </template>
 
           <!-- Tools: the catalogue the build offers, with the risk it carries. -->
@@ -568,7 +565,13 @@ const restoringRule = ref<number | null>(null)
 let ruleKeySeed = 0
 
 /** Blocks the runtime leans on: the parser, the safety floor, and the failure rules. */
-const PROTECTED_TAGS = ['capability_boundary', 'tools_usage_policy', 'tool_output_truncation', 'error_handling']
+const PROTECTED_TAGS = [
+  'protocol',
+  'capability_boundary',
+  'tools_usage_policy',
+  'tool_output_truncation',
+  'error_handling',
+]
 
 /** The built-in text, for the "insert default" buttons and the protocol block. */
 const promptDefaults = ref({ systemPrompt: '', agentRules: '', protocol: '' })
