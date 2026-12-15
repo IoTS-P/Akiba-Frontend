@@ -946,34 +946,6 @@ function onGhidraProjectSelectionChange() {
   }
 }
 
-/**
- * When the user toggles between `base` and `fork` on an existing project,
- * pre-fill `forkTo` with the default `<original>_forked_<N>` name so they
- * can simply press Save — but only if they haven't already typed a custom
- * fork target.
- */
-watch(
-  () => gui.ghidra.mode,
-  (newMode) => {
-    if (
-      newMode === 'fork' &&
-      ghidraProjectSelection.value !== NEW_PROJECT_SENTINEL &&
-      !gui.ghidra.forkTo.trim()
-    ) {
-      gui.ghidra.forkTo = defaultForkName.value
-    }
-    // Mirror the fork behaviour for base mode: pre-fill the required
-    // continue-log with `<projectName>-<N>` when the user switches to
-    // `base`, unless they have already typed a custom value.
-    if (
-      newMode === 'base' &&
-      ghidraProjectSelection.value !== NEW_PROJECT_SENTINEL &&
-      !gui.ghidra.continueLog.trim()
-    ) {
-      gui.ghidra.continueLog = defaultContinueLogName.value
-    }
-  }
-)
 
 /**
  * Fetch the list of existing Ghidra projects for the current user.
@@ -1113,6 +1085,35 @@ const gui = reactive({
     { mainClassName: 'org.iotsplab.akiba.module.AkibaExample1', timeout: null, consoleLogLevel: 'DEBUG', fileLogLevel: 'DEBUG', tableName: 'example_table_1', configKey: '', moduleConfig: '' }
   ] as GuiTask[]
 })
+
+/**
+ * When the user toggles between `base` and `fork` on an existing project,
+ * pre-fill `forkTo` with the default `<original>_forked_<N>` name so they
+ * can simply press Save — but only if they haven't already typed a custom
+ * fork target.
+ */
+watch(
+  () => gui.ghidra.mode,
+  (newMode) => {
+    if (
+      newMode === 'fork' &&
+      ghidraProjectSelection.value !== NEW_PROJECT_SENTINEL &&
+      !gui.ghidra.forkTo.trim()
+    ) {
+      gui.ghidra.forkTo = defaultForkName.value
+    }
+    // Mirror the fork behaviour for base mode: pre-fill the required
+    // continue-log with `<projectName>-<N>` when the user switches to
+    // `base`, unless they have already typed a custom value.
+    if (
+      newMode === 'base' &&
+      ghidraProjectSelection.value !== NEW_PROJECT_SENTINEL &&
+      !gui.ghidra.continueLog.trim()
+    ) {
+      gui.ghidra.continueLog = defaultContinueLogName.value
+    }
+  }
+)
 
 onMounted(async () => {
   await Promise.all([loadRuntimeConfigs(), loadGhidraProjects(), loadUpdateStatus(), loadAvailableModules()])
