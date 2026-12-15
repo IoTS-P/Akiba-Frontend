@@ -489,6 +489,29 @@
           >Dismiss</button>
         </div>
 
+        <!-- Background tool calls: started with `background: true`, still working behind
+             the turn.  Collapsible so a long batch does not push the composer around. -->
+        <div v-if="backgroundTasks.length" class="bg-tasks-panel">
+          <button
+            type="button"
+            class="bg-tasks-head"
+            :aria-expanded="!backgroundPanelCollapsed"
+            @click="backgroundPanelCollapsed = !backgroundPanelCollapsed"
+          >
+            <span class="bg-tasks-caret">{{ backgroundPanelCollapsed ? '▸' : '▾' }}</span>
+            <span class="bg-tasks-title">Background tasks</span>
+            <span class="bg-tasks-count">{{ backgroundTasks.length }} running</span>
+          </button>
+          <div v-if="!backgroundPanelCollapsed" class="bg-tasks-list">
+            <div v-for="t in backgroundTasks" :key="t.id" class="bg-task">
+              <span class="bg-task-spinner"></span>
+              <span class="bg-task-name">{{ t.toolName }}</span>
+              <span class="bg-task-args">{{ t.argsSummary }}</span>
+              <span class="bg-task-elapsed">{{ elapsedLabel(t.startedAt) }}</span>
+            </div>
+          </div>
+        </div>
+
         <!-- LLM config selector + composer -->
         <div class="composer-area">
           <!-- A prompt belongs to this conversation: several agents can be waiting at
@@ -2041,6 +2064,18 @@ interface LiveTool {
 const liveTools = ref<LiveTool[]>([])
 /** Cards whose stop button has been pressed and is waiting for the tool to end. */
 const stoppingTools = ref<Set<string>>(new Set())
+/** Tool calls started in the background (`background: true`) and still running. */
+interface BackgroundTaskRow {
+  id: string
+  toolName: string
+  argsSummary: string
+  startedAt: number
+  status: string
+}
+const backgroundTasks = ref<BackgroundTaskRow[]>([])
+/** The background-tasks box above the composer; folded by the user's click. */
+const backgroundPanelCollapsed = ref(false)
+let backgroundPollInFlight = false
 /** Text the model finished before calling a tool, in the order it said it. */
 const streamCommits = ref<Array<{ html: string; text: string }>>([])
 /**
@@ -2447,6 +2482,7 @@ function startStreamPolling(sessionId: string) {
   targetText = ''
   liveTools.value = []
   stoppingTools.value = new Set()
+  backgroundTasks.value = []
   streamCommits.value = []
   streamPollSession = sessionId
   streamPollSince = 0
@@ -2474,9 +2510,39 @@ function stopStreamPolling() {
   streamingActive.value = false
 }
 
+/**
+ * Refresh the background task list for the conversation on screen.
+ *
+ * Only running ones are shown: once a task finishes the agent gets its result as
+ * mail and the box is about what is still in flight, not a log.
+ */
+async function pollBackgroundTasks(sessionId: string) {
+  if (backgroundPollInFlight || !sessionId) return
+  backgroundPollInFlight = true
+  try {
+    const { data } = await agentApi.backgroundTools(sessionId)
+    if (sessionId !== streamPollSession) return
+    backgroundTasks.value = (data.tasks ?? [])
+      .filter(t => t.status === 'running')
+      .map(t => ({
+        id: t.id,
+        toolName: t.toolName,
+        argsSummary: t.argsSummary,
+        startedAt: t.startedAt,
+        status: t.status,
+      }))
+    if (backgroundTasks.value.length && !clockTimer) startClock()
+  } catch {
+    // A transient poll failure keeps what is on screen; the next tick retries.
+  } finally {
+    backgroundPollInFlight = false
+  }
+}
+
 async function pollStreamChunksOnce() {
   if (streamPollInFlight || !streamPollSession) return
   streamPollInFlight = true
+  void pollBackgroundTasks(streamPollSession)
   try {
     const { data } = await agentApi.getStreamChunks(streamPollSession, streamPollSince)
     const firstContact = streamPollGeneration === -1
@@ -4951,6 +5017,96 @@ watch(
 .live-tool-stop:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.bg-tasks-panel {
+  margin: 0 16px 8px;
+  border: 1px solid var(--border, #333346);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--card, #1e1e2e) 70%, transparent);
+  font-size: 0.78rem;
+  color: var(--muted-foreground, #9aa3b8);
+  overflow: hidden;
+}
+
+.bg-tasks-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bg-tasks-head:hover {
+  background: color-mix(in srgb, var(--foreground, #e6e9f5) 5%, transparent);
+}
+
+.bg-tasks-caret {
+  width: 10px;
+  flex: 0 0 auto;
+  opacity: 0.7;
+}
+
+.bg-tasks-title {
+  font-weight: 600;
+  color: var(--foreground, #e6e9f5);
+}
+
+.bg-tasks-count {
+  margin-left: auto;
+  color: var(--accent, #7fb0ff);
+  font-variant-numeric: tabular-nums;
+}
+
+.bg-tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 10px 8px;
+}
+
+.bg-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--muted-foreground, #9aa3b8) 8%, transparent);
+}
+
+.bg-task-spinner {
+  width: 9px;
+  height: 9px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  border: 2px solid var(--border, #333346);
+  border-top-color: var(--accent, #7fb0ff);
+  animation: live-tool-spin 0.8s linear infinite;
+}
+
+.bg-task-name {
+  font-family: ui-monospace, monospace;
+  color: var(--foreground, #e6e9f5);
+}
+
+.bg-task-args {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 380px;
+  opacity: 0.75;
+}
+
+.bg-task-elapsed {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent, #7fb0ff);
 }
 
 .live-tools {

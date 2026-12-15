@@ -283,6 +283,27 @@ export const agentApi = {
       `/agent/sessions/${sessionId}/tool/interrupt`,
       {},
     ),
+  /**
+   * Tool calls started with `background: true` that are still running behind the
+   * turn (plus recently finished ones the server has not pruned yet).  Polled with
+   * the stream while a conversation is on screen; the panel above the composer
+   * shows the running ones.
+   */
+  backgroundTools: (sessionId: string) =>
+    api.get<{
+      tasks: Array<{
+        id: string
+        sessionId: string
+        toolName: string
+        argsSummary: string
+        startedAt: number
+        status: 'running' | 'done' | 'failed'
+        finishedAt?: number | null
+        durationMs?: number | null
+        resultSummary?: string | null
+        error?: string | null
+      }>
+    }>('/agent/background-tools', { params: { sessionId } }),
   deleteSession: (sessionId: string) =>
     api.delete<{ message: string }>(`/agent/sessions/${sessionId}`),
   /**
