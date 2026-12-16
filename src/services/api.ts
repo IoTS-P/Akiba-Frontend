@@ -310,6 +310,12 @@ export const agentApi = {
     api.get<{ taskId: string; output: string; path?: string | null; source?: string }>(
       '/agent/background-tools/output', { params: { sessionId, taskId } }
     ),
+  /** Remove one finished background task from the completed list. */
+  dismissBackgroundTask: (sessionId: string, taskId: string) =>
+    api.delete<{ removed: number }>('/agent/background-tools', { params: { sessionId, taskId } }),
+  /** Remove every finished background task for this conversation. */
+  clearBackgroundTasks: (sessionId: string) =>
+    api.delete<{ removed: number }>('/agent/background-tools', { params: { sessionId } }),
   deleteSession: (sessionId: string) =>
     api.delete<{ message: string }>(`/agent/sessions/${sessionId}`),
   /**

@@ -515,27 +515,43 @@
         <!-- Finished background tasks: kept below the running box so the user can still
              open the start time, duration and output after the task has completed. -->
         <div v-if="completedBackgroundTasks.length" class="bg-tasks-panel bg-completed-panel">
-          <button
-            type="button"
-            class="bg-tasks-head"
-            :aria-expanded="!completedPanelCollapsed"
-            @click="completedPanelCollapsed = !completedPanelCollapsed"
-          >
-            <span class="bg-tasks-caret">{{ completedPanelCollapsed ? '▸' : '▾' }}</span>
-            <span class="bg-tasks-title">Completed background tasks</span>
-            <span class="bg-tasks-count">{{ completedBackgroundTasks.length }} done</span>
-          </button>
+          <div class="bg-tasks-head">
+            <button
+              type="button"
+              class="bg-tasks-toggle"
+              :aria-expanded="!completedPanelCollapsed"
+              @click="completedPanelCollapsed = !completedPanelCollapsed"
+            >
+              <span class="bg-tasks-caret">{{ completedPanelCollapsed ? '▸' : '▾' }}</span>
+              <span class="bg-tasks-title">Completed background tasks</span>
+              <span class="bg-tasks-count">{{ completedBackgroundTasks.length }} done</span>
+            </button>
+            <button
+              type="button"
+              class="bg-tasks-clear"
+              title="Remove all completed tasks from this list"
+              @click="clearCompletedTasks"
+            >Clear all</button>
+          </div>
           <div v-if="!completedPanelCollapsed" class="bg-tasks-list">
             <div v-for="t in completedBackgroundTasks" :key="t.id" class="bg-task bg-task-done">
-              <button type="button" class="bg-task-main" @click="toggleCompletedTask(t)">
-                <span :class="['bg-task-status', t.status === 'failed' ? 'failed' : 'ok']">
-                  {{ t.status === 'failed' ? '✕' : '✓' }}
-                </span>
-                <span class="bg-task-name">{{ t.toolName }}</span>
-                <span class="bg-task-args">{{ t.argsSummary }}</span>
-                <span class="bg-task-meta">{{ formatTaskClock(t.startedAt) }} · {{ elapsedLabel(t.startedAt, t.finishedAt ?? t.startedAt) }}</span>
-                <span class="bg-task-caret">{{ isCompletedTaskExpanded(t.id) ? '▾' : '▸' }}</span>
-              </button>
+              <div class="bg-task-row">
+                <button type="button" class="bg-task-main" @click="toggleCompletedTask(t)">
+                  <span :class="['bg-task-status', t.status === 'failed' ? 'failed' : 'ok']">
+                    {{ t.status === 'failed' ? '✕' : '✓' }}
+                  </span>
+                  <span class="bg-task-name">{{ t.toolName }}</span>
+                  <span class="bg-task-args">{{ t.argsSummary }}</span>
+                  <span class="bg-task-meta">{{ formatTaskClock(t.startedAt) }} · {{ elapsedLabel(t.startedAt, t.finishedAt ?? t.startedAt) }}</span>
+                  <span class="bg-task-caret">{{ isCompletedTaskExpanded(t.id) ? '▾' : '▸' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="bg-task-dismiss"
+                  title="Remove from list"
+                  @click.stop="dismissCompletedTask(t.id)"
+                >×</button>
+              </div>
               <pre v-if="isCompletedTaskExpanded(t.id)" class="bg-task-output">{{ completedTaskOutput(t) }}</pre>
             </div>
           </div>
@@ -2602,6 +2618,34 @@ function formatTaskClock(ms: number): string {
 
 function isCompletedTaskExpanded(taskId: string): boolean {
   return expandedCompletedTasks.value.has(taskId)
+}
+
+/** Remove one finished task from the panel (and the server's list). */
+async function dismissCompletedTask(taskId: string) {
+  const sid = activeSessionId.value
+  if (!sid) return
+  backgroundTasks.value = backgroundTasks.value.filter(t => t.id !== taskId)
+  expandedCompletedTasks.value.delete(taskId)
+  delete completedTaskOutputs[taskId]
+  try {
+    await agentApi.dismissBackgroundTask(sid, taskId)
+  } catch {
+    // A failed dismiss leaves the server list intact; the next poll brings it back.
+  }
+}
+
+/** Clear every finished task in the completed panel for this conversation. */
+async function clearCompletedTasks() {
+  const sid = activeSessionId.value
+  if (!sid) return
+  backgroundTasks.value = backgroundTasks.value.filter(t => t.status === 'running')
+  expandedCompletedTasks.value.clear()
+  for (const id of Object.keys(completedTaskOutputs)) delete completedTaskOutputs[id]
+  try {
+    await agentApi.clearBackgroundTasks(sid)
+  } catch {
+    // Leave it to the next poll to restore the list if the request failed.
+  }
 }
 
 function completedTaskOutput(task: BackgroundTaskRow): string {
@@ -5138,6 +5182,43 @@ watch(
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.bg-tasks-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bg-tasks-clear,
+.bg-task-dismiss {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  background: transparent;
+  border: 0;
+  color: var(--muted-foreground, #9aa3b8);
+  font: inherit;
+  cursor: pointer;
+}
+
+.bg-tasks-clear:hover,
+.bg-task-dismiss:hover {
+  color: var(--danger, #ff8f8f);
+}
+
+.bg-task-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .bg-tasks-head:hover {
