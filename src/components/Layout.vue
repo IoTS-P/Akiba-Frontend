@@ -179,15 +179,21 @@
         <RecordEditor :key="activeRecord.key" :file-id="activeRecord.fileId" :title="activeRecord.title" />
       </div>
 
-      <div v-else-if="activeDoc" class="file-body">
-        <WorkspaceEditor
-          v-if="activeDoc.text !== null"
-          ref="docEditorRef"
-          :uri="activeDoc.uri"
-          :language="activeDoc.language"
-          @update:model-value="onDocEdit"
-          @save="saveActiveDoc"
-        />
+      <div v-else-if="activeDoc" class="file-body doc-body">
+        <div v-if="activeDoc.truncated" class="preview-bar">
+          <span>Large file preview ({{ humanSize(activeDoc.size) }}) — showing the first and last 1 MB, read-only.</span>
+          <button class="bar-btn" @click="downloadActiveDoc">Download full file</button>
+        </div>
+        <div v-if="activeDoc.text !== null" class="doc-editor">
+          <WorkspaceEditor
+            ref="docEditorRef"
+            :uri="activeDoc.uri"
+            :language="activeDoc.language"
+            :read-only="activeDoc.readOnly"
+            @update:model-value="onDocEdit"
+            @save="saveActiveDoc"
+          />
+        </div>
         <div v-else class="file-note-block">
           This file is not text. Download it from the workspace tree to inspect it.
         </div>
@@ -225,7 +231,7 @@ import WorkspacePanel from '@/components/workspace/WorkspacePanel.vue'
 import ProgramStatusBar from '@/components/projects/ProgramStatusBar.vue'
 import WorkspaceEditor from '@/components/workspace/WorkspaceEditor.vue'
 import { scriptApi } from '@/services/api'
-import { workspaceApi, type WorkspaceScope } from '@/services/workspace'
+import { workspaceApi, saveBlob, type WorkspaceScope } from '@/services/workspace'
 
 interface ViewItem {
   path: string
@@ -612,6 +618,9 @@ interface FileTab {
   content: string
   language: string
   binary: boolean
+  /** Head+tail preview of a large file; never saved back. */
+  truncated?: boolean
+  size?: number
   dirty: boolean
 }
 
@@ -645,6 +654,9 @@ interface ActiveDoc {
   /** null means the document cannot be shown as text. */
   text: string | null
   kind: 'file' | 'script'
+  readOnly: boolean
+  truncated: boolean
+  size: number
 }
 
 const activeRecord = computed(() =>
@@ -653,7 +665,9 @@ const activeRecord = computed(() =>
 
 const activeDoc = computed<ActiveDoc | null>(() => {
   const script = activeScript.value
-  if (script) return { uri: script.uri, language: 'kotlin', text: script.text, kind: 'script' }
+  if (script) {
+    return { uri: script.uri, language: 'kotlin', text: script.text, kind: 'script', readOnly: false, truncated: false, size: 0 }
+  }
   const file = activeFile.value
   if (!file) return null
   return {
@@ -661,12 +675,29 @@ const activeDoc = computed<ActiveDoc | null>(() => {
     language: file.language,
     text: file.binary ? null : file.content,
     kind: 'file',
+    readOnly: !!file.truncated,
+    truncated: !!file.truncated,
+    size: file.size ?? file.content.length,
   }
 })
 
+function humanSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+function downloadActiveDoc() {
+  const file = activeFile.value
+  if (!file) return
+  void workspaceApi.download(file.scope, file.path)
+    .then(({ data }) => saveBlob(data, file.title))
+    .catch(() => {})
+}
+
 function onDocEdit(text: string) {
   const doc = activeDoc.value
-  if (!doc) return
+  if (!doc || doc.readOnly) return
   if (doc.kind === 'script') {
     const tab = activeScript.value
     if (!tab) return
@@ -879,8 +910,12 @@ async function openInScope(scope: WorkspaceScope | null, path: string) {
       path: data.path,
       title: data.path.split('/').pop() || data.path,
       content: data.content,
-      language: languageOf(data.path),
+      // A preview is not the document: keep it plain text and read-only so an edit cannot
+      // overwrite the real file with the two ends of it.
+      language: data.truncated ? 'plaintext' : languageOf(data.path),
       binary: data.binary,
+      truncated: !!data.truncated,
+      size: data.size,
       dirty: false,
     }
     fileTabs.value.push(tab)
@@ -908,6 +943,7 @@ function onEdit(tab: FileTab, content: string) {
 }
 
 async function saveTab(tab: FileTab) {
+  if (tab.truncated) return
   const pending = saveTimers.get(tab.key)
   if (pending) {
     clearTimeout(pending)
@@ -1263,6 +1299,44 @@ async function handleLogout() {
   inset: 36px 0 0 0;
   flex: 1;
   min-height: 0;
+}
+
+.file-body.doc-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-editor {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
+.preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 12px;
+  font-size: 12px;
+  color: var(--akiba-chat-text-muted);
+  background: var(--akiba-chat-surface);
+  border-bottom: 1px solid var(--vscode-panel-border);
+  flex-shrink: 0;
+}
+
+.preview-bar .bar-btn {
+  background: transparent;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: var(--akiba-radius-sm);
+  color: var(--akiba-info-text);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+.preview-bar .bar-btn:hover {
+  border-color: var(--akiba-info-text);
 }
 
 .tab-dot {

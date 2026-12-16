@@ -19,6 +19,8 @@ export interface WorkspaceFile {
   size: number
   binary: boolean
   content: string
+  /** True when the file is too large to edit and only a head+tail preview was returned. */
+  truncated?: boolean
   modified: number
 }
 
@@ -78,8 +80,25 @@ export const workspaceApi = {
   deleteEntry: (scope: WorkspaceScope, path: string) =>
     api.delete<{ status: string }>(`${baseOf(scope)}/entry`, { params: { path, ...extra(scope) } }),
 
-  downloadUrl: (scope: WorkspaceScope, path: string) => {
-    const params = new URLSearchParams({ path, ...extra(scope) })
-    return `${baseOf(scope)}/download?${params.toString()}`
-  },
+  /**
+   * Downloads go through the API client, not window.open: the browser sends no bearer token
+   * on a fresh tab, so a direct URL only ever came back unauthorized.
+   */
+  download: (scope: WorkspaceScope, path: string) =>
+    api.get<Blob>(`${baseOf(scope)}/download`, {
+      params: { path, ...extra(scope) },
+      responseType: 'blob',
+    }),
+}
+
+/** Save a downloaded blob under its file name without navigating away from the app. */
+export function saveBlob(blob: Blob, name: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = name
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 10_000)
 }

@@ -45,6 +45,7 @@
         :entry="child"
         :scope="scope"
         :depth="depth + 1"
+        :refresh-key="refreshKey"
         @open-file="$emit('openFile', $event)"
         @changed="onChildChanged"
         @error="$emit('error', $event)"
@@ -54,15 +55,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { scriptApi } from '@/services/api'
-import { workspaceApi, type WorkspaceEntry, type WorkspaceScope } from '@/services/workspace'
+import { saveBlob, workspaceApi, type WorkspaceEntry, type WorkspaceScope } from '@/services/workspace'
 
 const props = withDefaults(defineProps<{
   entry: WorkspaceEntry
   scope: WorkspaceScope
   depth?: number
-}>(), { depth: 0 })
+  /** Bumped by the panel's Refresh button; reloads every expanded folder's children. */
+  refreshKey?: number
+}>(), { depth: 0, refreshKey: 0 })
 
 const emit = defineEmits<{
   openFile: [path: string]
@@ -107,6 +110,18 @@ function onChildChanged() {
   emit('changed')
 }
 
+// Refreshing the panel only reloaded the root list; an expanded folder kept the sizes it
+// had when it was first opened. Reload every expanded level along with the root.
+watch(() => props.refreshKey, () => {
+  if (expanded.value) void loadChildren()
+})
+
+// A different conversation or program is a different tree; nothing from the old one applies.
+watch(() => props.scope, () => {
+  expanded.value = false
+  children.value = []
+}, { deep: true })
+
 function humanSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
@@ -138,9 +153,15 @@ async function addToScripts() {
   }
 }
 
-function download() {
+async function download() {
   menu.value = false
-  window.open(workspaceApi.downloadUrl(props.scope, props.entry.path), '_blank')
+  try {
+    const { data } = await workspaceApi.download(props.scope, props.entry.path)
+    const name = props.entry.directory ? `${props.entry.name}.zip` : props.entry.name
+    saveBlob(data, name)
+  } catch {
+    emit('error', 'Could not download this file.')
+  }
 }
 
 /** A new entry is typed in place, the way an editor does it, not in a dialog. */

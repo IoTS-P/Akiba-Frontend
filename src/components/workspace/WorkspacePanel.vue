@@ -28,6 +28,7 @@
         :key="entry.path"
         :entry="entry"
         :scope="scope"
+        :refresh-key="refreshKey"
         @open-file="$emit('openFile', $event)"
         @changed="load('')"
         @error="error = $event"
@@ -55,6 +56,7 @@ const props = defineProps<{ scope: WorkspaceScope }>()
 defineEmits<{ close: []; openFile: [path: string] }>()
 
 const tree = ref<WorkspaceEntry[]>([])
+const refreshKey = ref(0)
 const error = ref('')
 const dragging = ref(false)
 const ctx = reactive({ show: false, x: 0, y: 0 })
@@ -103,6 +105,7 @@ async function load(path: string) {
     const { data } = await workspaceApi.tree(props.scope, path)
     if (path) return
     tree.value = data.entries
+    refreshKey.value += 1
   } catch (e: any) {
     error.value = e?.response?.data?.error || 'Could not read the workspace.'
   }
