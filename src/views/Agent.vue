@@ -491,7 +491,7 @@
 
         <!-- Background tool calls: started with `background: true`, still working behind
              the turn.  Collapsible so a long batch does not push the composer around. -->
-        <div v-if="backgroundTasks.length" class="bg-tasks-panel">
+        <div v-if="runningBackgroundTasks.length" class="bg-tasks-panel">
           <button
             type="button"
             class="bg-tasks-head"
@@ -500,14 +500,43 @@
           >
             <span class="bg-tasks-caret">{{ backgroundPanelCollapsed ? '▸' : '▾' }}</span>
             <span class="bg-tasks-title">Background tasks</span>
-            <span class="bg-tasks-count">{{ backgroundTasks.length }} running</span>
+            <span class="bg-tasks-count">{{ runningBackgroundTasks.length }} running</span>
           </button>
           <div v-if="!backgroundPanelCollapsed" class="bg-tasks-list">
-            <div v-for="t in backgroundTasks" :key="t.id" class="bg-task">
+            <div v-for="t in runningBackgroundTasks" :key="t.id" class="bg-task">
               <span class="bg-task-spinner"></span>
               <span class="bg-task-name">{{ t.toolName }}</span>
               <span class="bg-task-args">{{ t.argsSummary }}</span>
               <span class="bg-task-elapsed">{{ elapsedLabel(t.startedAt) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Finished background tasks: kept below the running box so the user can still
+             open the start time, duration and output after the task has completed. -->
+        <div v-if="completedBackgroundTasks.length" class="bg-tasks-panel bg-completed-panel">
+          <button
+            type="button"
+            class="bg-tasks-head"
+            :aria-expanded="!completedPanelCollapsed"
+            @click="completedPanelCollapsed = !completedPanelCollapsed"
+          >
+            <span class="bg-tasks-caret">{{ completedPanelCollapsed ? '▸' : '▾' }}</span>
+            <span class="bg-tasks-title">Completed background tasks</span>
+            <span class="bg-tasks-count">{{ completedBackgroundTasks.length }} done</span>
+          </button>
+          <div v-if="!completedPanelCollapsed" class="bg-tasks-list">
+            <div v-for="t in completedBackgroundTasks" :key="t.id" class="bg-task bg-task-done">
+              <button type="button" class="bg-task-main" @click="toggleCompletedTask(t)">
+                <span :class="['bg-task-status', t.status === 'failed' ? 'failed' : 'ok']">
+                  {{ t.status === 'failed' ? '✕' : '✓' }}
+                </span>
+                <span class="bg-task-name">{{ t.toolName }}</span>
+                <span class="bg-task-args">{{ t.argsSummary }}</span>
+                <span class="bg-task-meta">{{ formatTaskClock(t.startedAt) }} · {{ elapsedLabel(t.startedAt, t.finishedAt ?? t.startedAt) }}</span>
+                <span class="bg-task-caret">{{ isCompletedTaskExpanded(t.id) ? '▾' : '▸' }}</span>
+              </button>
+              <pre v-if="isCompletedTaskExpanded(t.id)" class="bg-task-output">{{ completedTaskOutput(t) }}</pre>
             </div>
           </div>
         </div>
@@ -2067,14 +2096,32 @@ const stoppingTools = ref<Set<string>>(new Set())
 /** Tool calls started in the background (`background: true`) and still running. */
 interface BackgroundTaskRow {
   id: string
+  sessionId?: string
   toolName: string
   argsSummary: string
   startedAt: number
   status: string
+  finishedAt?: number | null
+  durationMs?: number | null
+  resultSummary?: string | null
+  error?: string | null
+  outputPath?: string | null
 }
 const backgroundTasks = ref<BackgroundTaskRow[]>([])
-/** The background-tasks box above the composer; folded by the user's click. */
+const runningBackgroundTasks = computed(() =>
+  backgroundTasks.value.filter(t => t.status === 'running')
+)
+const completedBackgroundTasks = computed(() =>
+  backgroundTasks.value.filter(t => t.status !== 'running')
+    .slice()
+    .sort((a, b) => (b.finishedAt ?? b.startedAt) - (a.finishedAt ?? a.startedAt))
+)
+/** The background-tasks boxes above the composer; folded by the user's click. */
 const backgroundPanelCollapsed = ref(false)
+const completedPanelCollapsed = ref(false)
+/** Finished tasks whose output row is open, and the fetched output per task. */
+const expandedCompletedTasks = ref<Set<string>>(new Set())
+const completedTaskOutputs = reactive<Record<string, { loading: boolean; text?: string; error?: string }>>({})
 let backgroundPollInFlight = false
 /** Text the model finished before calling a tool, in the order it said it. */
 const streamCommits = ref<Array<{ html: string; text: string }>>([])
@@ -2483,6 +2530,8 @@ function startStreamPolling(sessionId: string) {
   liveTools.value = []
   stoppingTools.value = new Set()
   backgroundTasks.value = []
+  expandedCompletedTasks.value = new Set()
+  for (const key of Object.keys(completedTaskOutputs)) delete completedTaskOutputs[key]
   streamCommits.value = []
   streamPollSession = sessionId
   streamPollSince = 0
@@ -2513,8 +2562,8 @@ function stopStreamPolling() {
 /**
  * Refresh the background task list for the conversation on screen.
  *
- * Only running ones are shown: once a task finishes the agent gets its result as
- * mail and the box is about what is still in flight, not a log.
+ * Running tasks go to the live box; finished ones stay in a separate box below it with
+ * their start time, duration and on-demand output (the server keeps them for a day).
  */
 async function pollBackgroundTasks(sessionId: string) {
   if (backgroundPollInFlight || !sessionId) return
@@ -2522,20 +2571,68 @@ async function pollBackgroundTasks(sessionId: string) {
   try {
     const { data } = await agentApi.backgroundTools(sessionId)
     if (sessionId !== streamPollSession) return
-    backgroundTasks.value = (data.tasks ?? [])
-      .filter(t => t.status === 'running')
-      .map(t => ({
-        id: t.id,
-        toolName: t.toolName,
-        argsSummary: t.argsSummary,
-        startedAt: t.startedAt,
-        status: t.status,
-      }))
-    if (backgroundTasks.value.length && !clockTimer) startClock()
+    backgroundTasks.value = (data.tasks ?? []).map(t => ({
+      id: t.id,
+      sessionId: t.sessionId,
+      toolName: t.toolName,
+      argsSummary: t.argsSummary,
+      startedAt: t.startedAt,
+      status: t.status,
+      finishedAt: t.finishedAt,
+      durationMs: t.durationMs,
+      resultSummary: t.resultSummary,
+      error: t.error,
+      outputPath: t.outputPath,
+    }))
+    if (runningBackgroundTasks.value.length && !clockTimer) startClock()
   } catch {
     // A transient poll failure keeps what is on screen; the next tick retries.
   } finally {
     backgroundPollInFlight = false
+  }
+}
+
+function formatTaskClock(ms: number): string {
+  const d = new Date(ms)
+  const today = new Date()
+  const sameDay = d.toDateString() === today.toDateString()
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return sameDay ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`
+}
+
+function isCompletedTaskExpanded(taskId: string): boolean {
+  return expandedCompletedTasks.value.has(taskId)
+}
+
+function completedTaskOutput(task: BackgroundTaskRow): string {
+  const row = completedTaskOutputs[task.id]
+  if (!row) return ''
+  if (row.loading) return 'Loading output…'
+  if (row.error) return `Could not load output: ${row.error}`
+  if (row.text !== undefined) return row.text || '(empty output)'
+  return task.resultSummary || task.error || '(no output recorded)'
+}
+
+async function toggleCompletedTask(task: BackgroundTaskRow) {
+  const next = new Set(expandedCompletedTasks.value)
+  if (next.has(task.id)) {
+    next.delete(task.id)
+    expandedCompletedTasks.value = next
+    return
+  }
+  next.add(task.id)
+  expandedCompletedTasks.value = next
+  const existing = completedTaskOutputs[task.id]
+  if (existing && (existing.loading || existing.text !== undefined || existing.error)) return
+  completedTaskOutputs[task.id] = { loading: true }
+  try {
+    const { data } = await agentApi.backgroundToolOutput(task.sessionId || streamPollSession, task.id)
+    completedTaskOutputs[task.id] = { loading: false, text: data.output ?? '' }
+  } catch (e: any) {
+    completedTaskOutputs[task.id] = {
+      loading: false,
+      error: e?.response?.data?.error || e?.message || 'Unknown error',
+    }
   }
 }
 
@@ -5107,6 +5204,77 @@ watch(
   margin-left: auto;
   font-variant-numeric: tabular-nums;
   color: var(--accent, #7fb0ff);
+}
+
+.bg-completed-panel {
+  margin-top: -2px;
+}
+
+.bg-task-done {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0;
+  gap: 0;
+}
+
+.bg-task-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bg-task-main:hover {
+  background: color-mix(in srgb, var(--foreground, #e6e9f5) 5%, transparent);
+}
+
+.bg-task-status {
+  width: 12px;
+  flex: 0 0 auto;
+  font-weight: 700;
+}
+
+.bg-task-status.ok {
+  color: var(--success, #8bd18b);
+}
+
+.bg-task-status.failed {
+  color: var(--danger, #ff8f8f);
+}
+
+.bg-task-meta {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.8;
+}
+
+.bg-task-caret {
+  flex: 0 0 auto;
+  opacity: 0.7;
+}
+
+.bg-task-output {
+  margin: 0 6px 6px;
+  padding: 8px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border, #333346);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--background, #11111b) 55%, transparent);
+  color: var(--foreground, #e6e9f5);
+  font-family: ui-monospace, monospace;
+  font-size: 0.74rem;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .live-tools {

@@ -302,8 +302,14 @@ export const agentApi = {
         durationMs?: number | null
         resultSummary?: string | null
         error?: string | null
+        outputPath?: string | null
       }>
     }>('/agent/background-tools', { params: { sessionId } }),
+  /** Full output of one background task (finished tasks are kept for 24 hours). */
+  backgroundToolOutput: (sessionId: string, taskId: string) =>
+    api.get<{ taskId: string; output: string; path?: string | null; source?: string }>(
+      '/agent/background-tools/output', { params: { sessionId, taskId } }
+    ),
   deleteSession: (sessionId: string) =>
     api.delete<{ message: string }>(`/agent/sessions/${sessionId}`),
   /**
