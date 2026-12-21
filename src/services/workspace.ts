@@ -64,21 +64,44 @@ export const workspaceApi = {
     ),
 
   createDirectory: (scope: WorkspaceScope, path: string) =>
-    api.post<{ status: string; path: string }>(`${baseOf(scope)}/directory`, null, {
+    api.post<{ status: string; path: string; created?: boolean }>(`${baseOf(scope)}/directory`, null, {
       params: { path },
     }),
 
-  upload: (scope: WorkspaceScope, path: string, file: File) => {
+  upload: (
+    scope: WorkspaceScope,
+    path: string,
+    file: File,
+    options: {
+      signal?: AbortSignal
+      onProgress?: (loaded: number, total: number) => void
+    } = {},
+  ) => {
     const form = new FormData()
     form.append('file', file, file.name)
     return api.post<{ status: string; files: string[] }>(
       `${baseOf(scope)}/upload`, form,
-      { params: { path, ...extra(scope) }, headers: { 'Content-Type': 'multipart/form-data' } },
+      {
+        params: { path, ...extra(scope) },
+        headers: { 'Content-Type': 'multipart/form-data' },
+        signal: options.signal,
+        onUploadProgress: (ev) => {
+          if (!options.onProgress) return
+          const total = ev.total && ev.total > 0 ? ev.total : file.size
+          options.onProgress(ev.loaded, total)
+        },
+      },
     )
   },
 
   deleteEntry: (scope: WorkspaceScope, path: string) =>
     api.delete<{ status: string }>(`${baseOf(scope)}/entry`, { params: { path, ...extra(scope) } }),
+
+  /** Copy a workspace jar into the current user's module library after validation. */
+  loadModule: (scope: WorkspaceScope, path: string) =>
+    api.post<{ message: string; module: { mainClassName: string; jarFileName: string } }>(
+      `${baseOf(scope)}/load-module`, null, { params: { path, ...extra(scope) } },
+    ),
 
   /**
    * Downloads go through the API client, not window.open: the browser sends no bearer token

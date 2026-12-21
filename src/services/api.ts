@@ -837,12 +837,25 @@ export default api
 
 // ---- Module jar management -------------------------------------------------
 
+export interface ModuleIssue {
+  type: string
+  message: string
+  dependency?: string | null
+}
+
 export interface ModuleEntry {
   mainClassName: string
   jarFileName: string
   /** null for public modules; the owning username for private modules */
   owner: string | null
   jarPath: string
+  version?: string | null
+  /** Direct module dependencies declared in META-INF/module-deps */
+  dependencies?: string[]
+  /** Modules declaring this module as a dependency */
+  dependents?: string[]
+  /** Dependency/health issues found by the latest analysis */
+  issues?: ModuleIssue[]
 }
 
 export const moduleApi = {

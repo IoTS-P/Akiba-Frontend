@@ -30,7 +30,7 @@
         :scope="scope"
         :refresh-key="refreshKey"
         @open-file="$emit('openFile', $event)"
-        @changed="load('')"
+        @changed="onChildChanged"
         @error="error = $event"
       />
     </div>
@@ -51,6 +51,7 @@
 import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import TreeNode from '@/components/workspace/TreeNode.vue'
 import { workspaceApi, type WorkspaceEntry, type WorkspaceScope } from '@/services/workspace'
+import { uploadDropped } from '@/services/workspaceUpload'
 
 const props = defineProps<{ scope: WorkspaceScope }>()
 defineEmits<{ close: []; openFile: [path: string] }>()
@@ -111,17 +112,18 @@ async function load(path: string) {
   }
 }
 
-/** Dropping onto the panel uploads into the root; a directory row takes its own drops. */
+/** Dropping onto the panel uploads into the root; a directory row stops the event itself. */
 async function onDrop(ev: DragEvent) {
   dragging.value = false
-  const files = [...(ev.dataTransfer?.files ?? [])]
-  if (!files.length) return
-  try {
-    for (const file of files) await workspaceApi.upload(props.scope, '', file)
-    await load('')
-  } catch {
-    error.value = 'Upload failed.'
-  }
+  const outcome = await uploadDropped(props.scope, '', ev)
+  await load('')
+  if (outcome.error) error.value = outcome.error
+}
+
+/** A child uploaded or removed something; refresh the root and every expanded folder. */
+function onChildChanged() {
+  dragging.value = false
+  void load('')
 }
 
 watch(() => props.scope, () => void load(''), { deep: true })

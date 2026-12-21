@@ -71,6 +71,9 @@ export function finish(id: number, kind: 'ok' | 'error', text?: string) {
   existing.kind = kind
   if (text) existing.text = text
   existing.at = Date.now()
+  // A running job's button (Cancel) no longer applies once the job has settled.
+  existing.actionLabel = undefined
+  existing.action = undefined
 }
 
 /**

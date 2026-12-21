@@ -6,8 +6,8 @@
       :style="{ paddingLeft: (depth * 12 + 8) + 'px' }"
       @click="activate"
       @contextmenu.prevent="menu = true"
-      @dragover.prevent
-      @drop.prevent="onDrop"
+      @dragover.stop.prevent
+      @drop.stop.prevent="onDrop"
     >
       <span class="glyph">{{ entry.directory ? (expanded ? '▾' : '▸') : '·' }}</span>
       <span class="name" :title="entry.path">{{ entry.name }}</span>
@@ -17,6 +17,7 @@
     <div v-if="menu" class="ctx" @click.stop>
       <div class="ctx-item" @click="download">Download</div>
       <div v-if="isScript" class="ctx-item" @click="addToScripts">Add to scripts list</div>
+      <div v-if="isJar" class="ctx-item" @click="loadIntoLibrary">Load into module library</div>
       <template v-if="entry.directory">
         <div class="ctx-item" @click="startDraft('file')">New file…</div>
         <div class="ctx-item" @click="startDraft('folder')">New folder…</div>
@@ -57,7 +58,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { scriptApi } from '@/services/api'
+import { note } from '@/stores/notices'
 import { saveBlob, workspaceApi, type WorkspaceEntry, type WorkspaceScope } from '@/services/workspace'
+import { uploadDropped } from '@/services/workspaceUpload'
 
 const props = withDefaults(defineProps<{
   entry: WorkspaceEntry
@@ -130,6 +133,20 @@ function humanSize(bytes: number): string {
 
 /** Only .kts is a script: the workspace also holds notes, dumps and binaries. */
 const isScript = computed(() => !props.entry.directory && /\.kts$/i.test(props.entry.name))
+
+/** A compiled module jar can be promoted into the module library explicitly. */
+const isJar = computed(() => !props.entry.directory && /\.jar$/i.test(props.entry.name))
+
+async function loadIntoLibrary() {
+  menu.value = false
+  try {
+    const { data } = await workspaceApi.loadModule(props.scope, props.entry.path)
+    note('ok', `Loaded ${data.module.mainClassName} into the module library.`)
+    emit('changed')
+  } catch (e: any) {
+    emit('error', e?.response?.data?.error || 'Could not load this jar into the module library.')
+  }
+}
 
 /** The library is a catalogue of reusable scripts, so this is an explicit choice —
  *  runs no longer fill it up on their own. */
@@ -204,16 +221,18 @@ async function remove() {
 }
 
 async function onDrop(ev: DragEvent) {
-  if (!props.entry.directory) return
-  const files = [...(ev.dataTransfer?.files ?? [])]
-  if (!files.length) return
-  try {
-    for (const file of files) await workspaceApi.upload(props.scope, props.entry.path, file)
+  const target = props.entry.directory
+    ? props.entry.path
+    : props.entry.path.slice(0, Math.max(0, props.entry.path.lastIndexOf('/')))
+  const outcome = await uploadDropped(props.scope, target, ev)
+  if (props.entry.directory) {
+    expanded.value = true
     await loadChildren()
-    emit('changed')
-  } catch {
-    emit('error', 'Upload failed.')
+  } else if (expanded.value) {
+    await loadChildren()
   }
+  emit('changed')
+  if (outcome.error) emit('error', outcome.error)
 }
 </script>
 
