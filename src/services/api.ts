@@ -310,6 +310,11 @@ export const agentApi = {
     api.get<{ taskId: string; output: string; path?: string | null; source?: string }>(
       '/agent/background-tools/output', { params: { sessionId, taskId } }
     ),
+  /** Ask a running background task to stop. */
+  cancelBackgroundTask: (sessionId: string, taskId: string) =>
+    api.post<{ taskId: string; requested: boolean }>('/agent/background-tools/cancel', {}, {
+      params: { sessionId, taskId },
+    }),
   /** Remove one finished background task from the completed list. */
   dismissBackgroundTask: (sessionId: string, taskId: string) =>
     api.delete<{ removed: number }>('/agent/background-tools', { params: { sessionId, taskId } }),
@@ -860,11 +865,15 @@ export interface ModuleEntry {
 
 export const moduleApi = {
   list: () => api.get<{ modules: ModuleEntry[] }>('/modules'),
-  upload: (formData: FormData) =>
-    api.post<{ message: string; module: ModuleEntry }>('/modules/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 0,
-    }),
+  upload: (formData: FormData, overwrite = false) =>
+    api.post<{ message: string; module: ModuleEntry }>(
+      overwrite ? '/modules/upload?overwrite=true' : '/modules/upload',
+      formData,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 0,
+      },
+    ),
   delete: (jarFileName: string) =>
     api.delete<{ message: string }>(`/modules/${encodeURIComponent(jarFileName)}`),
 }

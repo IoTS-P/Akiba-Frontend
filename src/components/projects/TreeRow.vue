@@ -9,14 +9,20 @@
       @dragstart="onDragStart"
       @dragover.prevent="onDragOver"
       @drop.prevent="onDrop"
-      @contextmenu.prevent="menu = true"
+      @contextmenu.prevent.stop="openMenu"
     >
       <span class="glyph">{{ entry.folder ? (expanded ? '▾' : '▸') : '·' }}</span>
       <span class="name" :title="entry.path">{{ entry.name }}</span>
       <span v-if="!entry.folder" class="size">{{ humanSize(entry.size) }}</span>
     </div>
 
-    <div v-if="menu" class="ctx" @click.stop>
+    <div
+      v-if="menu"
+      ref="menuEl"
+      class="ctx"
+      :style="{ left: menuPos.x + 'px', top: menuPos.y + 'px' }"
+      @click.stop
+    >
       <template v-if="!entry.folder">
         <div class="ctx-item" @click="openWs">Open workspace</div>
         <div class="ctx-item" @click="copyUuid">Copy program UUID</div>
@@ -93,9 +99,26 @@ const emit = defineEmits<{
 
 const expanded = ref(false)
 const menu = ref(false)
+const menuPos = reactive({ x: 0, y: 0 })
+const menuEl = ref<HTMLElement | null>(null)
 /** A name is typed where the folder will appear, not into a dialog over the page. */
 const draft = reactive({ open: false, name: '' })
 const draftInput = ref<HTMLInputElement | null>(null)
+
+async function openMenu(ev: MouseEvent) {
+  menuPos.x = ev.clientX
+  menuPos.y = ev.clientY
+  menu.value = true
+  await nextTick()
+  const el = menuEl.value
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  const pad = 8
+  if (rect.right > window.innerWidth - pad)
+    menuPos.x = Math.max(pad, window.innerWidth - rect.width - pad)
+  if (rect.bottom > window.innerHeight - pad)
+    menuPos.y = Math.max(pad, window.innerHeight - rect.height - pad)
+}
 
 /** Children come from the project's one tree response, not from a request per folder. */
 const children = computed(() => {

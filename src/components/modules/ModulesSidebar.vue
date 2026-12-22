@@ -117,6 +117,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { moduleApi, type ModuleEntry } from '@/services/api'
+import { begin, finish, update } from '@/stores/notices'
 
 const DETAILS_HEIGHT_KEY = 'akiba.modules.detailsHeight'
 
@@ -207,14 +208,63 @@ async function upload(ev: DragEvent) {
   const files = [...(ev.dataTransfer?.files ?? [])]
   if (!files.length) return
   error.value = ''
+  const total = files.length
+  const notice = begin(total === 1 ? `Uploading module ${files[0].name}` : `Uploading ${total} modules`)
+  let uploaded = 0
+  let overwritten = 0
+  let cancelled = 0
+  let lastModule = ''
   try {
-    for (const file of files) {
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index]
+      update(notice, `Uploading module ${index + 1}/${total} · ${file.name}`)
       const form = new FormData()
       form.append('file', file, file.name)
-      await moduleApi.upload(form)
+      let overwrite = false
+      let response
+      try {
+        response = await moduleApi.upload(form, false)
+      } catch (e: any) {
+        if (e?.response?.status === 409) {
+          const existing = e.response.data?.existing as ModuleEntry | undefined
+          const existingName = existing?.mainClassName || file.name
+          const confirmed = window.confirm(
+            `Module '${existingName}' already exists in the module library. Overwrite it?`,
+          )
+          if (!confirmed) {
+            cancelled++
+            continue
+          }
+          overwrite = true
+          response = await moduleApi.upload(form, true)
+        } else {
+          throw e
+        }
+      }
+      uploaded++
+      if (overwrite) overwritten++
+      lastModule = response.data?.module?.mainClassName || file.name
+    }
+    if (uploaded === 0 && cancelled > 0) {
+      finish(notice, 'ok', 'Module upload cancelled')
+    } else if (total === 1) {
+      finish(
+        notice,
+        'ok',
+        overwritten > 0
+          ? `Module ${lastModule} overwritten`
+          : `Module ${lastModule} installed`,
+      )
+    } else {
+      const parts = [`${uploaded} module${uploaded === 1 ? '' : 's'} installed`]
+      if (overwritten > 0) parts.push(`${overwritten} overwritten`)
+      if (cancelled > 0) parts.push(`${cancelled} cancelled`)
+      finish(notice, 'ok', parts.join(' · '))
     }
   } catch (e: any) {
-    error.value = e?.response?.data?.error || 'Upload failed.'
+    const message = e?.response?.data?.error || 'Upload failed.'
+    error.value = message
+    finish(notice, 'error', message)
   } finally {
     // Reload even after a failed upload: changes to the library may still have happened.
     await load()

@@ -503,11 +503,24 @@
             <span class="bg-tasks-count">{{ runningBackgroundTasks.length }} running</span>
           </button>
           <div v-if="!backgroundPanelCollapsed" class="bg-tasks-list">
-            <div v-for="t in runningBackgroundTasks" :key="t.id" class="bg-task">
-              <span class="bg-task-spinner"></span>
-              <span class="bg-task-name">{{ t.toolName }}</span>
-              <span class="bg-task-args">{{ t.argsSummary }}</span>
-              <span class="bg-task-elapsed">{{ elapsedLabel(t.startedAt) }}</span>
+            <div v-for="t in runningBackgroundTasks" :key="t.id" class="bg-task bg-task-running">
+              <div class="bg-task-row">
+                <button type="button" class="bg-task-main" @click="toggleBackgroundTask(t)">
+                  <span class="bg-task-spinner"></span>
+                  <span class="bg-task-name">{{ t.toolName }}</span>
+                  <span class="bg-task-args">{{ t.argsSummary }}</span>
+                  <span class="bg-task-elapsed">{{ elapsedLabel(t.startedAt) }}</span>
+                  <span class="bg-task-caret">{{ isBackgroundTaskExpanded(t.id) ? '▾' : '▸' }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="bg-task-stop"
+                  :disabled="stoppingBackgroundTasks.has(t.id)"
+                  title="Stop this background task"
+                  @click.stop="stopBackgroundTask(t)"
+                >{{ stoppingBackgroundTasks.has(t.id) ? 'Stopping…' : 'Stop' }}</button>
+              </div>
+              <pre v-if="isBackgroundTaskExpanded(t.id)" class="bg-task-output">{{ backgroundTaskOutput(t) }}</pre>
             </div>
           </div>
         </div>
@@ -523,27 +536,27 @@
               @click="completedPanelCollapsed = !completedPanelCollapsed"
             >
               <span class="bg-tasks-caret">{{ completedPanelCollapsed ? '▸' : '▾' }}</span>
-              <span class="bg-tasks-title">Completed background tasks</span>
-              <span class="bg-tasks-count">{{ completedBackgroundTasks.length }} done</span>
+              <span class="bg-tasks-title">Finished background tasks</span>
+              <span class="bg-tasks-count">{{ completedBackgroundTasks.length }} finished</span>
             </button>
             <button
               type="button"
               class="bg-tasks-clear"
-              title="Remove all completed tasks from this list"
+              title="Remove all finished tasks from this list"
               @click="clearCompletedTasks"
             >Clear all</button>
           </div>
           <div v-if="!completedPanelCollapsed" class="bg-tasks-list">
             <div v-for="t in completedBackgroundTasks" :key="t.id" class="bg-task bg-task-done">
               <div class="bg-task-row">
-                <button type="button" class="bg-task-main" @click="toggleCompletedTask(t)">
-                  <span :class="['bg-task-status', t.status === 'failed' ? 'failed' : 'ok']">
-                    {{ t.status === 'failed' ? '✕' : '✓' }}
+                <button type="button" class="bg-task-main" @click="toggleBackgroundTask(t)">
+                  <span :class="['bg-task-status', taskStatusClass(t.status)]">
+                    {{ taskStatusIcon(t.status) }}
                   </span>
                   <span class="bg-task-name">{{ t.toolName }}</span>
                   <span class="bg-task-args">{{ t.argsSummary }}</span>
                   <span class="bg-task-meta">{{ formatTaskClock(t.startedAt) }} · {{ elapsedLabel(t.startedAt, t.finishedAt ?? t.startedAt) }}</span>
-                  <span class="bg-task-caret">{{ isCompletedTaskExpanded(t.id) ? '▾' : '▸' }}</span>
+                  <span class="bg-task-caret">{{ isBackgroundTaskExpanded(t.id) ? '▾' : '▸' }}</span>
                 </button>
                 <button
                   type="button"
@@ -552,7 +565,7 @@
                   @click.stop="dismissCompletedTask(t.id)"
                 >×</button>
               </div>
-              <pre v-if="isCompletedTaskExpanded(t.id)" class="bg-task-output">{{ completedTaskOutput(t) }}</pre>
+              <pre v-if="isBackgroundTaskExpanded(t.id)" class="bg-task-output">{{ backgroundTaskOutput(t) }}</pre>
             </div>
           </div>
         </div>
@@ -1355,6 +1368,8 @@ async function refreshMessages() {
     contextLength.value = data.contextLength ?? null
     if (messagesChanged) {
       await scrollToBottom()
+      retireCommittedSegments(nextMessages)
+      retireFinishedLiveTools(nextMessages)
       settleStreamIfPersisted(nextMessages)
     }
     recordPollSuccess()
@@ -2135,9 +2150,13 @@ const completedBackgroundTasks = computed(() =>
 /** The background-tasks boxes above the composer; folded by the user's click. */
 const backgroundPanelCollapsed = ref(false)
 const completedPanelCollapsed = ref(false)
-/** Finished tasks whose output row is open, and the fetched output per task. */
-const expandedCompletedTasks = ref<Set<string>>(new Set())
-const completedTaskOutputs = reactive<Record<string, { loading: boolean; text?: string; error?: string }>>({})
+/** Background tasks whose output row is open, and the fetched output per task. */
+const expandedBackgroundTasks = ref<Set<string>>(new Set())
+const backgroundTaskOutputs = reactive<Record<string, { loading: boolean; text?: string; error?: string }>>({})
+/** Running tasks with a Stop request in flight; reset when the next poll settles them. */
+const stoppingBackgroundTasks = ref<Set<string>>(new Set())
+const backgroundOutputFetchedAt: Record<string, number> = {}
+const backgroundOutputInFlight = new Set<string>()
 let backgroundPollInFlight = false
 /** Text the model finished before calling a tool, in the order it said it. */
 const streamCommits = ref<Array<{ html: string; text: string }>>([])
@@ -2202,18 +2221,80 @@ function describeToolArgs(raw: string): string {
  * next generation continues in a fresh bubble beneath it.
  */
 function commitStreamingText() {
-  // The rendered markdown is refreshed on a 150 ms throttle, so reading it first could
-  // freeze a version missing the last few tokens; those then typed themselves again
-  // into the next bubble — the same sentence, twice.
-  renderStreamingNow()
-  const html = streamingHtml.value || streamingText.value
-  if (!html) return
-  streamCommits.value = [...streamCommits.value, { html, text: targetText.trim() }]
+  // Render from the complete target, not from the typewriter's current prefix. The
+  // last chunk often arrives just before tool_start; the typewriter is still behind,
+  // and committing its partial HTML froze a half-written paragraph below the tool.
+  // After `done`, finishStreaming moved the final text into streamingText and cleared
+  // targetText; a late tool_start still has to commit that text.
+  const full = targetText || streamingText.value
+  const text = full.trim()
+  const { body } = splitThinkBlock(full)
+  const html = body ? renderMarkdown(body) : ''
+  if (html && text) {
+    // The transcript may already hold this paragraph (the message poll can beat the
+    // stream poll). Adding it again would show the same words twice.
+    const alreadyStored = messages.value.some(
+      m => m.role === 'assistant' && (m.content ?? '').includes(text),
+    )
+    if (!alreadyStored) {
+      streamCommits.value = [...streamCommits.value, { html, text }]
+    }
+  }
+  stopTypewriter()
+  targetText = ''
   streamingText.value = ''
   streamingHtml.value = ''
-  targetText = ''
   streamingChunkCount.value = 0
   renderStreamingNow()
+}
+
+/** Drop committed live paragraphs once their stored assistant row is on screen. */
+function retireCommittedSegments(rows: AgentMessage[]) {
+  if (!streamCommits.value.length) return
+  const stored = rows
+    .filter(m => m.role === 'assistant' && !isLLMProgressMessage(m) && !isRetryInstructionMessage(m))
+    .map(m => (m.content ?? '').trim())
+    .filter(Boolean)
+  if (!stored.length) return
+  const left = streamCommits.value.filter(seg => {
+    const text = seg.text.trim()
+    return !text || !stored.some(content => content.includes(text))
+  })
+  if (left.length !== streamCommits.value.length) streamCommits.value = left
+}
+
+/**
+ * Drop finished live tool cards once the stored tool row that replaces them is visible.
+ * Without this the live strip kept every finished call of a turn (dozens in a long
+ * analysis) because the strip was only cleared when the turn itself ended.
+ */
+function retireFinishedLiveTools(rows: AgentMessage[]) {
+  if (!liveTools.value.some(t => t.finishedAt)) return
+  const storedTools = rows.filter(m => m.role === 'tool')
+  const consumed = new Set<number>()
+  const next: LiveTool[] = []
+  for (const t of liveTools.value) {
+    if (!t.finishedAt) {
+      next.push(t)
+      continue
+    }
+    const idx = storedTools.findIndex((m, i) => {
+      if (consumed.has(i)) return false
+      if ((m.toolName || '') !== t.name) return false
+      const created = m.createdAt ? Date.parse(m.createdAt) : NaN
+      if (Number.isFinite(created) && created < t.startedAt - 5000) return false
+      const text = m.toolResult || m.content || ''
+      const argsAt = text.indexOf('args=')
+      if (t.args && argsAt >= 0 && !text.slice(argsAt).includes(t.args)) return false
+      return true
+    })
+    if (idx >= 0) consumed.add(idx)
+    else next.push(t)
+  }
+  if (next.length !== liveTools.value.length) {
+    liveTools.value = next
+    if (!liveTools.value.some(t => !t.finishedAt)) stopClock()
+  }
 }
 
 /** Ask the tool this session is running to stop; the turn keeps going. */
@@ -2231,7 +2312,7 @@ async function stopTool(id: string) {
 
 /** Fold a tool_start / tool_end event into the live list. */
 function applyToolEvent(kind: string, payload: string) {
-  let info: { id?: string; name?: string; args?: string } | null = null
+  let info: { id?: string; name?: string; args?: string; at?: number } | null = null
   try {
     info = JSON.parse(payload)
   } catch {
@@ -2251,9 +2332,21 @@ function applyToolEvent(kind: string, payload: string) {
           name: info?.name ?? 'tool',
           args: info?.args ?? '',
           summary: describeToolArgs(info?.args ?? ''),
-          startedAt: Date.now(),
+          // The backend records when the tool actually started, so a browser that
+          // joins the turn halfway through shows the elapsed time it missed.
+          startedAt: typeof info?.at === 'number' ? info.at : Date.now(),
         },
       ]
+    }
+    // An LLM generation ends with `done` before the tool it requested runs; a
+    // tool_start means the turn is still in progress, not over.
+    streamFinalized.value = false
+    streamTurnOver.value = false
+    streamStalled.value = false
+    lastStreamChunkAt = Date.now()
+    if (turnPhase.value !== 'running') {
+      turnPhase.value = 'running'
+      turnEndedAt.value = 0
     }
     startClock()
   } else {
@@ -2265,6 +2358,7 @@ function applyToolEvent(kind: string, payload: string) {
       stoppingTools.value = new Set([...stoppingTools.value].filter(x => x !== id))
     }
     if (!liveTools.value.some(t => !t.finishedAt)) stopClock()
+    retireFinishedLiveTools(messages.value)
   }
 }
 
@@ -2546,8 +2640,11 @@ function startStreamPolling(sessionId: string) {
   liveTools.value = []
   stoppingTools.value = new Set()
   backgroundTasks.value = []
-  expandedCompletedTasks.value = new Set()
-  for (const key of Object.keys(completedTaskOutputs)) delete completedTaskOutputs[key]
+  expandedBackgroundTasks.value = new Set()
+  stoppingBackgroundTasks.value = new Set()
+  for (const key of Object.keys(backgroundTaskOutputs)) delete backgroundTaskOutputs[key]
+  for (const key of Object.keys(backgroundOutputFetchedAt)) delete backgroundOutputFetchedAt[key]
+  backgroundOutputInFlight.clear()
   streamCommits.value = []
   streamPollSession = sessionId
   streamPollSince = 0
@@ -2601,6 +2698,18 @@ async function pollBackgroundTasks(sessionId: string) {
       outputPath: t.outputPath,
     }))
     if (runningBackgroundTasks.value.length && !clockTimer) startClock()
+    // A Stop request is settled by the task leaving the running list.
+    if (stoppingBackgroundTasks.value.size) {
+      const runningIds = new Set(runningBackgroundTasks.value.map(t => t.id))
+      const next = new Set([...stoppingBackgroundTasks.value].filter(id => runningIds.has(id)))
+      if (next.size !== stoppingBackgroundTasks.value.size) stoppingBackgroundTasks.value = next
+    }
+    // Keep an open running task's output live; the file is written as the tool prints.
+    for (const t of runningBackgroundTasks.value) {
+      if (!expandedBackgroundTasks.value.has(t.id)) continue
+      if (Date.now() - (backgroundOutputFetchedAt[t.id] ?? 0) < 1500) continue
+      void fetchBackgroundTaskOutput(t, true)
+    }
   } catch {
     // A transient poll failure keeps what is on screen; the next tick retries.
   } finally {
@@ -2616,8 +2725,59 @@ function formatTaskClock(ms: number): string {
   return sameDay ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`
 }
 
-function isCompletedTaskExpanded(taskId: string): boolean {
-  return expandedCompletedTasks.value.has(taskId)
+function isBackgroundTaskExpanded(taskId: string): boolean {
+  return expandedBackgroundTasks.value.has(taskId)
+}
+
+function taskStatusClass(status: string): string {
+  return status === 'failed' ? 'failed' : status === 'cancelled' ? 'cancelled' : 'ok'
+}
+
+function taskStatusIcon(status: string): string {
+  return status === 'failed' ? '✕' : status === 'cancelled' ? '⏹' : '✓'
+}
+
+/** Fetch (or silently refresh, while running) one task's output file. */
+async function fetchBackgroundTaskOutput(task: BackgroundTaskRow, quiet: boolean) {
+  const sid = task.sessionId || streamPollSession
+  if (!sid || backgroundOutputInFlight.has(task.id)) return
+  backgroundOutputInFlight.add(task.id)
+  if (!quiet || !backgroundTaskOutputs[task.id]) {
+    backgroundTaskOutputs[task.id] = { loading: true }
+  }
+  try {
+    const { data } = await agentApi.backgroundToolOutput(sid, task.id)
+    backgroundTaskOutputs[task.id] = { loading: false, text: data.output ?? '' }
+    backgroundOutputFetchedAt[task.id] = Date.now()
+  } catch (e: any) {
+    const message = e?.response?.data?.error || e?.message || 'Unknown error'
+    // A live refresh that failed keeps the last text on screen; the next poll retries.
+    if (!quiet || backgroundTaskOutputs[task.id]?.text === undefined) {
+      backgroundTaskOutputs[task.id] = { loading: false, error: message }
+    }
+    backgroundOutputFetchedAt[task.id] = Date.now()
+  } finally {
+    backgroundOutputInFlight.delete(task.id)
+  }
+}
+
+/** Ask a running task to stop. Its row stays 'Stopping…' until the worker reports back. */
+async function stopBackgroundTask(task: BackgroundTaskRow) {
+  const sid = activeSessionId.value
+  if (!sid || stoppingBackgroundTasks.value.has(task.id)) return
+  stoppingBackgroundTasks.value = new Set(stoppingBackgroundTasks.value).add(task.id)
+  try {
+    await agentApi.cancelBackgroundTask(sid, task.id)
+  } catch (e: any) {
+    stoppingBackgroundTasks.value = new Set(
+      [...stoppingBackgroundTasks.value].filter(id => id !== task.id)
+    )
+    backgroundTaskOutputs[task.id] = {
+      loading: false,
+      error: e?.response?.data?.error || e?.message || 'Could not stop this task',
+    }
+    expandedBackgroundTasks.value = new Set(expandedBackgroundTasks.value).add(task.id)
+  }
 }
 
 /** Remove one finished task from the panel (and the server's list). */
@@ -2625,8 +2785,9 @@ async function dismissCompletedTask(taskId: string) {
   const sid = activeSessionId.value
   if (!sid) return
   backgroundTasks.value = backgroundTasks.value.filter(t => t.id !== taskId)
-  expandedCompletedTasks.value.delete(taskId)
-  delete completedTaskOutputs[taskId]
+  expandedBackgroundTasks.value.delete(taskId)
+  delete backgroundTaskOutputs[taskId]
+  delete backgroundOutputFetchedAt[taskId]
   try {
     await agentApi.dismissBackgroundTask(sid, taskId)
   } catch {
@@ -2638,9 +2799,13 @@ async function dismissCompletedTask(taskId: string) {
 async function clearCompletedTasks() {
   const sid = activeSessionId.value
   if (!sid) return
+  const finishedIds = new Set(completedBackgroundTasks.value.map(t => t.id))
   backgroundTasks.value = backgroundTasks.value.filter(t => t.status === 'running')
-  expandedCompletedTasks.value.clear()
-  for (const id of Object.keys(completedTaskOutputs)) delete completedTaskOutputs[id]
+  for (const id of finishedIds) {
+    expandedBackgroundTasks.value.delete(id)
+    delete backgroundTaskOutputs[id]
+    delete backgroundOutputFetchedAt[id]
+  }
   try {
     await agentApi.clearBackgroundTasks(sid)
   } catch {
@@ -2648,36 +2813,37 @@ async function clearCompletedTasks() {
   }
 }
 
-function completedTaskOutput(task: BackgroundTaskRow): string {
-  const row = completedTaskOutputs[task.id]
-  if (!row) return ''
+function backgroundTaskOutput(task: BackgroundTaskRow): string {
+  const row = backgroundTaskOutputs[task.id]
+  if (!row) {
+    if (task.status === 'running') return 'No output yet…'
+    return task.resultSummary || task.error || '(no output recorded)'
+  }
   if (row.loading) return 'Loading output…'
+  if (row.text !== undefined) {
+    return row.text || (task.status === 'running' ? 'No output yet…' : '(empty output)')
+  }
   if (row.error) return `Could not load output: ${row.error}`
-  if (row.text !== undefined) return row.text || '(empty output)'
   return task.resultSummary || task.error || '(no output recorded)'
 }
 
-async function toggleCompletedTask(task: BackgroundTaskRow) {
-  const next = new Set(expandedCompletedTasks.value)
+async function toggleBackgroundTask(task: BackgroundTaskRow) {
+  const next = new Set(expandedBackgroundTasks.value)
   if (next.has(task.id)) {
     next.delete(task.id)
-    expandedCompletedTasks.value = next
+    expandedBackgroundTasks.value = next
     return
   }
   next.add(task.id)
-  expandedCompletedTasks.value = next
-  const existing = completedTaskOutputs[task.id]
-  if (existing && (existing.loading || existing.text !== undefined || existing.error)) return
-  completedTaskOutputs[task.id] = { loading: true }
-  try {
-    const { data } = await agentApi.backgroundToolOutput(task.sessionId || streamPollSession, task.id)
-    completedTaskOutputs[task.id] = { loading: false, text: data.output ?? '' }
-  } catch (e: any) {
-    completedTaskOutputs[task.id] = {
-      loading: false,
-      error: e?.response?.data?.error || e?.message || 'Unknown error',
-    }
+  expandedBackgroundTasks.value = next
+  // Running output may have moved on; refresh it every time it is opened.
+  if (task.status === 'running') {
+    void fetchBackgroundTaskOutput(task, true)
+    return
   }
+  const existing = backgroundTaskOutputs[task.id]
+  if (existing && (existing.loading || existing.text !== undefined || existing.error)) return
+  void fetchBackgroundTaskOutput(task, false)
 }
 
 async function pollStreamChunksOnce() {
@@ -2812,7 +2978,9 @@ function finishStreaming(error?: string | null) {
     // end event, and its card must not sit there counting.
     liveTools.value = []
     stoppingTools.value = new Set()
+    streamCommits.value = []
     stopClock()
+    streamTurnOver.value = true
     turnPhase.value = 'error'
     turnEndedAt.value = Date.now()
     return
@@ -2869,11 +3037,14 @@ function finishStreaming(error?: string | null) {
       streamFinalized.value = false
       // The turn is over: any card still on screen never got its end event (a fast
       // model can start the next generation before the poll sees it), and an ended
-      // tool must not leave a timer ticking under the answer.
-      liveTools.value = []
-      stoppingTools.value = new Set()
-      streamCommits.value = []
-      stopClock()
+      // tool must not leave a timer ticking under the answer.  A tool that is still
+      // running owns the card and keeps its timer.
+      if (!liveTools.value.some(t => !t.finishedAt)) {
+        liveTools.value = []
+        stoppingTools.value = new Set()
+        streamCommits.value = []
+        stopClock()
+      }
     }
   }, 300)
 }
@@ -2893,13 +3064,6 @@ function settleStreamIfPersisted(
   const last = rows[rows.length - 1]
   if (!last || last.role !== 'assistant') return
   const stored = (last.content ?? '').trim()
-  // A paragraph committed before a tool call is stored on its own assistant row; while
-  // that row is on screen the committed copy says the same thing a second time.
-  if (stored && streamCommits.value.length) {
-    const left = [...streamCommits.value]
-    while (left.length && left[0].text && stored.includes(left[0].text)) left.shift()
-    if (left.length !== streamCommits.value.length) streamCommits.value = left
-  }
   const typed = (targetText || streamingText.value).trim()
   // Retire the bubble only when the stored row already covers what is on screen. A
   // mid-turn row is shorter than the answer still streaming, and clearing on it left
@@ -2913,6 +3077,7 @@ function settleStreamIfPersisted(
     archiveThinking(last.messageId)
     liveTools.value = []
     stoppingTools.value = new Set()
+    streamCommits.value = []
     stopClock()
   }
   targetText = ''
@@ -5291,12 +5456,35 @@ watch(
   margin-top: -2px;
 }
 
-.bg-task-done {
+.bg-task-done,
+.bg-task-running {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   padding: 0;
   gap: 0;
+}
+
+.bg-task-stop {
+  flex: 0 0 auto;
+  margin-right: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--danger, #ff8f8f) 45%, transparent);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--danger, #ff8f8f);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.bg-task-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger, #ff8f8f) 14%, transparent);
+}
+
+.bg-task-stop:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .bg-task-main {
@@ -5329,6 +5517,10 @@ watch(
 
 .bg-task-status.failed {
   color: var(--danger, #ff8f8f);
+}
+
+.bg-task-status.cancelled {
+  color: var(--warning, #ffce80);
 }
 
 .bg-task-meta {

@@ -65,7 +65,7 @@ export const workspaceApi = {
 
   createDirectory: (scope: WorkspaceScope, path: string) =>
     api.post<{ status: string; path: string; created?: boolean }>(`${baseOf(scope)}/directory`, null, {
-      params: { path },
+      params: { path, ...extra(scope) },
     }),
 
   upload: (

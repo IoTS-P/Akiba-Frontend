@@ -81,8 +81,6 @@ const columnErrors = reactive<Record<string, string>>({})
 
 const PROTECTED = new Set(['id', 'size', 'checksum', 'original_path'])
 
-const cellKey = (table: string, rowIndex: number, column: string) => `${table}.${rowIndex}.${column}`
-
 function rowId(row: RecordRow): number | null {
   const value = row.values['id']
   return typeof value === 'number' ? value : null
@@ -121,8 +119,8 @@ function longLength(row: RecordRow, column: string): number | null {
   return typeof reported === 'number' && reported > 10 * 1024 ? reported : null
 }
 
-function current(rowIndex: number, table: string, column: string, row: RecordRow): string {
-  const key = cellKey(table, rowIndex, column)
+function current(_rowIndex: number, table: string, column: string, row: RecordRow): string {
+  const key = `${rowKey(table, row)}.${column}`
   if (edits.has(key)) return edits.get(key) as string
   const value = row.values[column]
   return value === null || value === undefined ? '' : String(value)

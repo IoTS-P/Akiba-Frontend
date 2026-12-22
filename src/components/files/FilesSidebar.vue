@@ -144,13 +144,61 @@ async function attachToRoot(project: string) {
   if (!file) return
   const id = file.id
   const name = file.name
+  error.value = ''
+  flash.value = ''
   try {
-    await projectApi.importBinary(project, { binaryId: String(id), folder: '' })
+    await importOrAsk({ id, name }, project, '')
     flash.value = `${name} added to ${project}`
     window.setTimeout(() => (flash.value = ''), 3000)
   } catch (e: any) {
-    error.value = e?.response?.data?.error || 'Could not add the file to that project.'
+    const message =
+      e?.response?.data?.error || e?.message || 'Could not add the file to that project.'
+    error.value =
+      typeof message === 'string' && message.includes('already') ? message : explainImportFailure(message, project)
   }
+}
+
+/**
+ * Imports one file into a project, offering raw data when nothing in the file
+ * says what it is (the imported file has no language recorded yet).
+ *
+ * The reader decides: a decoded-as-data program is still a program, but it is
+ * not the analysis they may have wanted, so it is a question rather than a
+ * silent fallback. Mirrors the project tree's flow so every entry point behaves
+ * the same.
+ */
+async function importOrAsk(binary: { id: number; name: string }, project: string, folder: string) {
+  try {
+    return await projectApi.importBinary(project, { binaryId: String(binary.id), folder })
+  } catch (e: any) {
+    const data = e?.response?.data
+    if (data?.code !== 'no_load_spec') throw e
+    const agree = window.confirm(
+      `${binary.name} has no header Ghidra recognises, so it cannot tell what the file is.\n\n` +
+        `Import it as raw data (DATA:LE:64:default)? You can change the language later ` +
+        `on the Files page.`,
+    )
+    if (!agree) {
+      throw new Error(
+        `${binary.name} was not imported. Set its language and format on the Files page, ` +
+          `then import it again.`,
+      )
+    }
+    return await projectApi.importBinary(project, {
+      binaryId: String(binary.id),
+      folder,
+      languageId: 'DATA:LE:64:default',
+      format: 'Raw Binary',
+    })
+  }
+}
+
+function explainImportFailure(message: string, project: string): string {
+  if (message.includes('No load spec found')) {
+    return `Could not identify the format of the file, so it was not added to ${project}. ` +
+      `Set its arch and format on the Files page, then try again.`
+  }
+  return message
 }
 
 /** A file is imported into a project by dragging its row there. */
