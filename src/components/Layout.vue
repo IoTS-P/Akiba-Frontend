@@ -620,6 +620,8 @@ interface FileTab {
   binary: boolean
   /** Head+tail preview of a large file; never saved back. */
   truncated?: boolean
+  /** Read-only shared workspace file; never saved back. */
+  readOnly?: boolean
   size?: number
   dirty: boolean
 }
@@ -675,7 +677,7 @@ const activeDoc = computed<ActiveDoc | null>(() => {
     language: file.language,
     text: file.binary ? null : file.content,
     kind: 'file',
-    readOnly: !!file.truncated,
+    readOnly: !!file.truncated || !!file.readOnly,
     truncated: !!file.truncated,
     size: file.size ?? file.content.length,
   }
@@ -915,6 +917,7 @@ async function openInScope(scope: WorkspaceScope | null, path: string) {
       language: data.truncated ? 'plaintext' : languageOf(data.path),
       binary: data.binary,
       truncated: !!data.truncated,
+      readOnly: !!data.readOnly,
       size: data.size,
       dirty: false,
     }
@@ -943,7 +946,7 @@ function onEdit(tab: FileTab, content: string) {
 }
 
 async function saveTab(tab: FileTab) {
-  if (tab.truncated) return
+  if (tab.truncated || tab.readOnly) return
   const pending = saveTimers.get(tab.key)
   if (pending) {
     clearTimeout(pending)

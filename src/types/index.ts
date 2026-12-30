@@ -200,7 +200,7 @@ export interface PendingConfirmation {
   command: string
   workingDirectory: string
   timeout: number
-  /** Action type: "shell_command", "file_access" or "long_timeout" */
+  /** Action type: "shell_command", "file_access", "long_timeout", "workspace_bulk_delete", … */
   action?: string
   /** Target path for file_access actions (null for shell_command) */
   targetPath?: string | null
@@ -368,6 +368,8 @@ export interface AgentCapabilityProfile {
   scriptsAllow: string[] | null
   /** Loop budget the profile asks for; null leaves the agent's own default. */
   maxIterations?: number | null
+  /** Context compaction share (0.10–0.95); null uses the 50% default. */
+  compactThreshold?: number | null
   /** Instructions the profile appends to the agent's system prompt. */
   systemPrompt?: string | null
 }

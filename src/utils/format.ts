@@ -1,4 +1,23 @@
 /**
+ * Remove XML/HTML-style tool-call blocks from assistant text before display.
+ *
+ * Some models drift into `<tool_call>…</tool_call>` (also `<tool call>`,
+ * `<function_call>`) instead of a fenced JSON block at long context. The parser
+ * executes them, but the raw wrapper is not part of the answer the user should
+ * read. An unclosed wrapper hides the rest of the streaming bubble, so a
+ * partially streamed call cannot flash raw JSON on screen.
+ */
+export function stripToolCallMarkup(text: string | null | undefined): string {
+  if (!text) return ''
+  let result = text.replace(
+    /<\s*(?:tool|function)[\s_-]*call(?:s)?\b[^>]*>[\s\S]*?<\s*\/\s*(?:tool|function)[\s_-]*call(?:s)?\s*>/gi,
+    '',
+  )
+  result = result.replace(/<\s*(?:tool|function)[\s_-]*call(?:s)?\b[^>]*>[\s\S]*$/i, '')
+  return result.replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
  * Render a subset of Markdown to safe HTML.
  *
  * Covers the most common patterns in LLM responses:

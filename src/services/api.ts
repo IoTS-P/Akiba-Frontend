@@ -204,7 +204,7 @@ export const agentApi = {
   } = {}) =>
     api.post<AgentSession>('/agent/sessions', payload),
   getMessages: (sessionId: string) =>
-    api.get<{ messages: AgentMessage[]; totalInputTokens?: number; totalOutputTokens?: number; lastInputTokens?: number; contextLength?: number }>(`/agent/sessions/${sessionId}/messages`),
+    api.get<{ messages: AgentMessage[]; totalInputTokens?: number; totalOutputTokens?: number; lastInputTokens?: number; lastCachedInputTokens?: number | null; contextLength?: number }>(`/agent/sessions/${sessionId}/messages`),
   chat: (sessionId: string, content: string, systemPrompt?: string, modelName?: string) =>
     api.post<ChatTurnResponse>(`/agent/sessions/${sessionId}/chat`, {
       content,
@@ -218,6 +218,11 @@ export const agentApi = {
     api.post<{ status: string; sessionId: string; transient: boolean; runtimeState: string; resumed: boolean; hint: string }>(
       `/agent/sessions/${sessionId}/inject`,
       { message, transient }
+    ),
+  /** Manually compact a chat session's context (the `$compress` composer command). */
+  compact: (sessionId: string) =>
+    api.post<{ status: 'compacted' | 'skipped'; sessionId: string; message?: string }>(
+      `/agent/sessions/${sessionId}/compact`
     ),
   pause: (sessionId: string) =>
     api.post<{ status: string; sessionId: string }>(`/agent/sessions/${sessionId}/pause`),
@@ -519,7 +524,7 @@ export interface FileListResponse {
 
 export const fileApi = {
   import: (formData: FormData) =>
-    api.post<{ message: string; fileIds: number[] }>('/files/import', formData, {
+    api.post<{ taskId: string; message: string; fileIds?: number[] }>('/files/import', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 0
     }),

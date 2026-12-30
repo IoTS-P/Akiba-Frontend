@@ -40,6 +40,12 @@
           </p>
           <pre class="confirm-command">{{ request.targetPath || request.command }}</pre>
         </template>
+        <template v-else-if="request.action === 'workspace_bulk_delete'">
+          <p class="confirm-label-text">
+            The agent wants to permanently delete multiple files or directories from the workspace:
+          </p>
+          <pre class="confirm-command">{{ request.command }}</pre>
+        </template>
         <template v-else>
           <p class="confirm-label-text">The agent wants to execute:</p>
           <pre class="confirm-command">{{ request.command }}</pre>
@@ -90,6 +96,8 @@ const title = computed(() => {
       return 'Re-import Program'
     case 'program_switch':
       return 'Switch Program'
+    case 'workspace_bulk_delete':
+      return 'Delete Workspace Files'
     default:
       return 'Tool Confirmation Required'
   }

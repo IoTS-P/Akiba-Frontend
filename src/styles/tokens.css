@@ -50,6 +50,16 @@
   --akiba-purple: #8b7bd8;
   --akiba-purple-text: #c9b6ff;
 
+  /* ---- cache hit-rate ramp (non-linear from red to bright green) --------- */
+  --akiba-cache-red: #ff8f8f;
+  --akiba-cache-red-orange: #ff9f7a;
+  --akiba-cache-orange: #ffb36b;
+  --akiba-cache-amber: #ffcc66;
+  --akiba-cache-yellow: #ffe27a;
+  --akiba-cache-lime: #c9e37a;
+  --akiba-cache-bright-green: #8ff2ad;
+  --akiba-cache-brightest-green: #a6f7bc;
+
   /* ---- shape and rhythm ------------------------------------------------- */
   --akiba-radius-sm: 4px;
   --akiba-radius-md: 6px;

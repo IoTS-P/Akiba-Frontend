@@ -19,9 +19,18 @@ export interface WorkspaceFile {
   size: number
   binary: boolean
   content: string
-  /** True when the file is too large to edit and only a head+tail preview was returned. */
+  /** Head+tail preview of a large file; never saved back. */
   truncated?: boolean
+  /** True when the file is a read-only shared workspace file. */
+  readOnly?: boolean
   modified: number
+}
+
+export interface WorkspaceShare {
+  targetSessionId: string
+  targetSessionName: string | null
+  targetProjectName: string | null
+  permission: 'r' | 'rw'
 }
 
 /**
@@ -101,6 +110,29 @@ export const workspaceApi = {
   loadModule: (scope: WorkspaceScope, path: string) =>
     api.post<{ message: string; module: { mainClassName: string; jarFileName: string } }>(
       `${baseOf(scope)}/load-module`, null, { params: { path, ...extra(scope) } },
+    ),
+
+  /** Sharing belongs to a conversation's workspace; called with a session scope. */
+  shares: (sessionId: string) =>
+    api.get<{ shares: WorkspaceShare[] }>(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/workspace/shares`,
+    ),
+
+  share: (sessionId: string, targetSessionId: string, permission: 'r' | 'rw') =>
+    api.post<{ share: { targetSessionId: string; permission: 'r' | 'rw' } }>(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/workspace/shares`,
+      { targetSessionId, permission },
+    ),
+
+  setSharePermission: (sessionId: string, targetSessionId: string, permission: 'r' | 'rw') =>
+    api.put<{ share: { targetSessionId: string; permission: 'r' | 'rw' } }>(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/workspace/shares/${encodeURIComponent(targetSessionId)}`,
+      { permission },
+    ),
+
+  removeShare: (sessionId: string, targetSessionId: string) =>
+    api.delete<{ status: string; removed: boolean }>(
+      `/agent/sessions/${encodeURIComponent(sessionId)}/workspace/shares/${encodeURIComponent(targetSessionId)}`,
     ),
 
   /**

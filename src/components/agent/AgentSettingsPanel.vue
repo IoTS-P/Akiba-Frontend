@@ -178,6 +178,25 @@
               />
             </div>
 
+            <div v-if="scope === 'conversation'" class="settings-block">
+              <div class="settings-block-title">Context compaction</div>
+              <div class="settings-block-hint">
+                Compact the conversation when it reaches this share of the model's context
+                window. Blank uses 50%; lower values compact earlier.
+              </div>
+              <input
+                v-model.number="compactThresholdInput"
+                class="settings-number"
+                type="number"
+                min="10"
+                max="95"
+                step="1"
+                placeholder="50"
+                :disabled="isBuiltin"
+                @input="markCompactThreshold"
+              />
+            </div>
+
             <div class="settings-block">
               <div class="settings-block-title">Enforced on every turn</div>
               <div class="settings-block-hint">
@@ -599,6 +618,8 @@ const enabledSkills = ref(new Set<string>())
 const enabledScripts = ref(new Set<string>())
 /** Loop budget the profile asks for; null leaves the agent's own default alone. */
 const iterations = ref<number | null>(null)
+/** Context compaction share from the profile, as a percentage; null uses the 50% default. */
+const compactThresholdPercent = ref<number | null>(null)
 /** The profile's own instructions; empty adds nothing. */
 const promptText = ref('')
 /** The system prompt the profile replaces; empty keeps the built-in text. */
@@ -721,6 +742,7 @@ const capabilitiesPreset = computed(() => ({
     skills: { allow: [...enabledSkills.value].sort() },
     scripts: { allow: [...enabledScripts.value].sort() },
     maxIterations: iterations.value,
+    compactThreshold: compactThresholdPercent.value == null ? null : compactThresholdPercent.value / 100,
   } as Record<string, unknown>,
 }))
 
@@ -748,6 +770,9 @@ function applyCapabilitiesPreset(value: { body: string; meta: Record<string, unk
   enabledSkills.value = new Set(skills ?? capabilities.value.skills.map((skill) => skill.id))
   enabledScripts.value = new Set(scripts ?? officialScriptNames.value)
   iterations.value = typeof value.meta.maxIterations === 'number' ? value.meta.maxIterations : null
+  compactThresholdPercent.value = typeof value.meta.compactThreshold === 'number'
+    ? Math.round(value.meta.compactThreshold * 100)
+    : null
   dirty.value = true
   status.value = ''
 }
@@ -833,7 +858,23 @@ const iterationsInput = computed({
   },
 })
 
+/** The input is a percentage; empty means "use the 50% default". */
+const compactThresholdInput = computed({
+  get: () => (compactThresholdPercent.value == null ? '' : String(compactThresholdPercent.value)),
+  set: (value: string | number) => {
+    const parsed = Number(value)
+    compactThresholdPercent.value = Number.isFinite(parsed) && parsed > 0
+      ? Math.min(95, Math.max(10, Math.round(parsed)))
+      : null
+  },
+})
+
 function markIterations() {
+  dirty.value = true
+  status.value = ''
+}
+
+function markCompactThreshold() {
   dirty.value = true
   status.value = ''
 }
@@ -1063,6 +1104,7 @@ async function applyProfile(assetId: string | null) {
   if (!assetId) {
     editName.value = 'Built-in default'
     iterations.value = null
+    compactThresholdPercent.value = null
     promptText.value = ''
     // The default's prompt is the one the framework compiles in, so showing it is the honest
     // answer to "what does this profile say"; the box is read-only here.
@@ -1081,6 +1123,9 @@ async function applyProfile(assetId: string | null) {
     return Array.isArray(list) ? list : null
   }
   iterations.value = typeof meta.maxIterations === 'number' ? meta.maxIterations : null
+  compactThresholdPercent.value = typeof meta.compactThreshold === 'number'
+    ? Math.round(meta.compactThreshold * 100)
+    : null
   promptText.value = response.data.body ?? ''
   systemPromptText.value = typeof meta.systemPrompt === 'string' ? meta.systemPrompt : ''
   seedRules(typeof meta.agentRules === 'string' ? meta.agentRules : null)
@@ -1157,6 +1202,9 @@ function profileMeta(): Record<string, unknown> {
     scripts: { allow: [...enabledScripts.value].sort() },
   }
   if (iterations.value != null) meta.maxIterations = iterations.value
+  if (compactThresholdPercent.value != null) {
+    meta.compactThreshold = Math.round(compactThresholdPercent.value) / 100
+  }
   if (systemPromptText.value.trim()) meta.systemPrompt = systemPromptText.value
   // Only when a card was actually edited: otherwise the profile keeps following the built-in
   // rules instead of freezing a copy of them.

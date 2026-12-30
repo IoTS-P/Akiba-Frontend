@@ -447,6 +447,15 @@
           <span v-if="lastInputTokens != null && contextLength == null" class="token-value context-dim" title="This session has no model recorded, so its context window is unknown.">
             Last input: {{ lastInputTokens.toLocaleString() }}<span class="hint-icon"> ⚠</span>
           </span>
+          <span
+            v-if="lastInputTokens != null"
+            class="token-value cache-hit"
+            :class="{ 'cache-hit-unknown': cacheHitRate == null }"
+            :style="cacheHitStyle"
+            :title="cacheHitTitle"
+          >
+            Cache hit: {{ cacheHitDisplay }}
+          </span>
           <span v-if="sessionModelName" class="token-model">{{ sessionModelName }}</span>
         </div>
 
@@ -614,6 +623,7 @@
             <a href="#/settings" class="llm-link">Create one in Settings</a>
           </div>
 
+          <div v-if="commandHint" class="composer-command-hint">{{ commandHint }}</div>
           <form class="composer" @submit.prevent="sendMessage">
             <div v-if="isManagedSession" class="inject-mode-row">
               <label class="inject-mode-label">
@@ -630,18 +640,19 @@
                 v-model="input"
                 :placeholder="isManagedSession
                   ? 'Type a hint to guide the agent and press Ctrl/⌘ + Enter to inject…'
-                  : 'Type your message and press Ctrl/⌘ + Enter to send…'"
+                  : 'Type a message, or $compress to compact the context (Ctrl/⌘ + Enter)…'"
                 rows="3"
                 @keydown="onComposerKeydown"
               ></textarea>
               <button
                 class="btn-primary composer-submit"
                 :type="turnRunning ? 'button' : 'submit'"
-                :disabled="!turnRunning && !input.trim()"
+                :disabled="compacting || (!turnRunning && !input.trim())"
                 :class="{ stopping: turnRunning }"
                 @click="turnRunning ? onComposerStop() : undefined"
               >
-                <template v-if="turnRunning">
+                <template v-if="compacting">Compacting…</template>
+                <template v-else-if="turnRunning">
                   {{ input.trim() ? 'Stop and send' : 'Stop' }}
                 </template>
                 <template v-else>{{ isManagedSession ? 'Inject' : 'Send' }}</template>
@@ -698,7 +709,7 @@ import { agentApi, llmConfigApi, projectApi } from '@/services/api'
 import { useInstanceStore } from '@/stores/instance'
 import type { AgentSession, AgentMessage, SubAgentSummary, SessionProgramRef } from '@/types'
 import type { StoredKeyEntry } from '@/services/api'
-import { renderMarkdown, fixLiteralNewlines } from '@/utils/format'
+import { renderMarkdown, fixLiteralNewlines, stripToolCallMarkup } from '@/utils/format'
 import AgentSettingsPanel from '@/components/agent/AgentSettingsPanel.vue'
 import NewSessionModal from '@/components/agent/NewSessionModal.vue'
 import ToolConfirmModal from '@/components/agent/ToolConfirmModal.vue'
@@ -889,10 +900,14 @@ watch(settingsOpen, (open) => {
 })
 const turnStartedAt = ref(0)
 const turnEndedAt = ref(0)
+const compacting = ref(false)
 
 const turnBanner = computed(() => {
   // A failure outranks the rest: it is the thing the reader has to act on.
   if (errorMsg.value) return { kind: 'error', text: errorMsg.value }
+  if (compacting.value) {
+    return { kind: 'running', text: 'Compacting conversation context…' }
+  }
   if (turnRunning.value || turnPhase.value === 'running') {
     return { kind: 'running', text: 'Agent is working on this turn…' }
   }
@@ -906,6 +921,60 @@ const turnBanner = computed(() => {
   return null
 })
 const input = ref('')
+
+/** Composer commands currently available; commands start with `$`. */
+const commandHint = computed(() => {
+  const text = input.value.trim()
+  if (!text.startsWith('$')) return ''
+  const name = text.split(/\s+/)[0].toLowerCase()
+  if (name === '$compress') return '$compress — compact this conversation'
+  return 'Commands: $compress'
+})
+
+/**
+ * Run a `$command` typed in the composer. Commands are handled locally rather than
+ * sent to the model: the first one compacts the saved context through the server.
+ */
+async function runComposerCommand(text: string) {
+  if (!activeSessionId.value || compacting.value) return
+  const parts = text.trim().split(/\s+/)
+  const command = (parts[0] ?? '').toLowerCase()
+  if (command !== '$compress') {
+    errorMsg.value = `Unknown command "${parts[0] ?? ''}". Available commands: $compress`
+    return
+  }
+  if (parts.length > 1) {
+    errorMsg.value = '$compress does not take arguments.'
+    return
+  }
+  if (isManagedSession.value) {
+    errorMsg.value = 'Manual context compaction is only available in chat sessions.'
+    return
+  }
+  if (turnRunning.value) {
+    errorMsg.value = 'Wait for the current turn to finish before compacting the context.'
+    return
+  }
+  const sessionId = activeSessionId.value
+  input.value = ''
+  errorMsg.value = ''
+  compacting.value = true
+  try {
+    const res = await agentApi.compact(sessionId)
+    await refreshMessages()
+    void loadSessions()
+    if (res.data.status === 'compacted') {
+      markInterruption('Context compacted. Summary saved for future turns.')
+    } else {
+      markInterruption(res.data.message || 'Not enough conversation history to compact.')
+    }
+  } catch (e: any) {
+    errorMsg.value = e?.response?.data?.error || e?.message || 'Context compaction failed.'
+  } finally {
+    compacting.value = false
+  }
+}
+
 const tokenUsage = ref<{ input: number; output: number } | null>(null)
 
 // Ticks every second to force re-render of the LLM retry countdown.
@@ -918,8 +987,61 @@ const roundInputTokens = ref(0)
 const roundOutputTokens = ref(0)
 const totalTokens = ref(0)
 const lastInputTokens = ref<number | null>(null)
+const lastCachedInputTokens = ref<number | null>(null)
 const contextLength = ref<number | null>(null)
 const sessionModelName = ref('')
+
+// Cache hit rate is deliberately non-linear: below 90% stays red/orange/amber,
+// 90–94% yellow, 94–97% lime/green, and only 97%+ reaches bright green.
+const CACHE_HIT_STOPS: Array<{ at: number; color: string }> = [
+  { at: 0.00, color: 'var(--akiba-cache-red)' },
+  { at: 0.50, color: 'var(--akiba-cache-red-orange)' },
+  { at: 0.70, color: 'var(--akiba-cache-orange)' },
+  { at: 0.82, color: 'var(--akiba-cache-amber)' },
+  { at: 0.90, color: 'var(--akiba-cache-yellow)' },
+  { at: 0.95, color: 'var(--akiba-cache-lime)' },
+  { at: 0.97, color: 'var(--akiba-cache-bright-green)' },
+  { at: 1.00, color: 'var(--akiba-cache-brightest-green)' },
+]
+const cacheHitRate = computed<number | null>(() => {
+  if (lastInputTokens.value == null || lastInputTokens.value <= 0) return null
+  if (lastCachedInputTokens.value == null) return null
+  return Math.min(1, Math.max(0, lastCachedInputTokens.value / lastInputTokens.value))
+})
+const cacheHitDisplay = computed(() => {
+  const rate = cacheHitRate.value
+  if (rate == null) return '—'
+  const percent = rate * 100
+  return percent >= 99.95 ? '100%' : `${percent.toFixed(1)}%`
+})
+const cacheHitStyle = computed<Record<string, string>>(() => {
+  const rate = cacheHitRate.value
+  const style: Record<string, string> = {}
+  if (rate == null) return style
+  let from = CACHE_HIT_STOPS[0]
+  let to = CACHE_HIT_STOPS[CACHE_HIT_STOPS.length - 1]
+  for (let i = 0; i < CACHE_HIT_STOPS.length - 1; i++) {
+    if (rate >= CACHE_HIT_STOPS[i].at && rate <= CACHE_HIT_STOPS[i + 1].at) {
+      from = CACHE_HIT_STOPS[i]
+      to = CACHE_HIT_STOPS[i + 1]
+      break
+    }
+  }
+  const span = to.at - from.at
+  const t = span <= 0 ? 0 : (rate - from.at) / span
+  const color = t <= 0 || from.color === to.color
+    ? from.color
+    : `color-mix(in oklab, ${from.color}, ${to.color} ${(t * 100).toFixed(1)}%)`
+  style['--cache-hit-color'] = color
+  return style
+})
+const cacheHitTitle = computed(() => {
+  if (lastInputTokens.value == null) return ''
+  if (lastCachedInputTokens.value == null) {
+    return 'The provider did not report cached prompt tokens for the last LLM call.'
+  }
+  return `${lastCachedInputTokens.value.toLocaleString()} cached / ${lastInputTokens.value.toLocaleString()} input tokens (last LLM call)`
+})
 
 // Whether the active session is an automated (non-chat) agent session.
 // The status column mirrors runtime_state under the new enum
@@ -1365,6 +1487,7 @@ async function refreshMessages() {
     roundOutputTokens.value = data.totalOutputTokens ?? 0
     totalTokens.value = roundInputTokens.value + roundOutputTokens.value
     lastInputTokens.value = data.lastInputTokens ?? null
+    lastCachedInputTokens.value = data.lastCachedInputTokens ?? null
     contextLength.value = data.contextLength ?? null
     if (messagesChanged) {
       await scrollToBottom()
@@ -1945,6 +2068,7 @@ async function selectSession(id: string) {
     roundOutputTokens.value = data.totalOutputTokens ?? 0
     totalTokens.value = roundInputTokens.value + roundOutputTokens.value
     lastInputTokens.value = data.lastInputTokens ?? null
+    lastCachedInputTokens.value = data.lastCachedInputTokens ?? null
     contextLength.value = data.contextLength ?? null
     await scrollToBottom()
     // Start auto-polling while this session is active
@@ -1983,6 +2107,11 @@ const pendingOptimistic = new Map<string, AgentMessage>()
 
 async function sendMessage() {
   if (!activeSessionId.value || !input.value.trim() || sending.value) return
+  const trimmed = input.value.trim()
+  if (trimmed.startsWith('$')) {
+    await runComposerCommand(trimmed)
+    return
+  }
   const content = input.value
   const sessionForSend = activeSessionId.value
   // A new send starts a new turn, whatever the previous one left behind.
@@ -2227,9 +2356,10 @@ function commitStreamingText() {
   // After `done`, finishStreaming moved the final text into streamingText and cleared
   // targetText; a late tool_start still has to commit that text.
   const full = targetText || streamingText.value
-  const text = full.trim()
   const { body } = splitThinkBlock(full)
-  const html = body ? renderMarkdown(body) : ''
+  const visible = stripToolCallMarkup(body)
+  const text = visible.trim()
+  const html = visible ? renderMarkdown(visible) : ''
   if (html && text) {
     // The transcript may already hold this paragraph (the message poll can beat the
     // stream poll). Adding it again would show the same words twice.
@@ -2422,6 +2552,11 @@ async function cancelChat() {
 function onComposerKeydown(e: KeyboardEvent) {
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault()
+    // Commands are local actions; never treat them as "stop the turn and send".
+    if (input.value.trim().startsWith('$')) {
+      void runComposerCommand(input.value.trim())
+      return
+    }
     // While a turn runs the shortcut means "stop and send", matching the button.
     if (turnRunning.value) {
       if (input.value.trim()) void onComposerStop()
@@ -3231,7 +3366,8 @@ function renderStreamingNow() {
     ? `…\n\n${reasoning.slice(-THINK_VIEW_CHARS)}`
     : reasoning
   streamingThinkHtml.value = view ? renderMarkdown(view) : ''
-  streamingHtml.value = body ? renderMarkdown(body) : ''
+  const visibleBody = stripToolCallMarkup(body)
+  streamingHtml.value = visibleBody ? renderMarkdown(visibleBody) : ''
 }
 
 function scheduleStreamingRender() {
@@ -3332,10 +3468,11 @@ function isInterruptedPartialMessage(m: AgentMessage): boolean {
     (m.content ?? '').startsWith(INTERRUPTED_PARTIAL_PREFIX)
 }
 
-/** Message text with internal wire prefixes stripped for display. */
+/** Message text with internal wire prefixes and tool-call wrappers stripped for display. */
 function displayContent(m: AgentMessage): string {
   const c = m.content ?? ''
-  return isInterruptedPartialMessage(m) ? c.slice(INTERRUPTED_PARTIAL_PREFIX.length) : c
+  const withoutPrefix = isInterruptedPartialMessage(m) ? c.slice(INTERRUPTED_PARTIAL_PREFIX.length) : c
+  return stripToolCallMarkup(withoutPrefix)
 }
 
 /**
@@ -3529,7 +3666,7 @@ const STREAMING_MESSAGE_ID = -1
  * The typewriter renders behind the text on purpose: converting markdown on every token is
  * what makes a long answer stutter.
  */
-const streamingContentHtml = computed(() => streamingHtml.value || renderMarkdown(streamingText.value))
+const streamingContentHtml = computed(() => streamingHtml.value || renderMarkdown(stripToolCallMarkup(streamingText.value)))
 
 const visibleMessages = computed(() => {
   // `__llm_progress__` heartbeat rows are internal debug signals:
@@ -3549,7 +3686,13 @@ const visibleMessages = computed(() => {
         // older/later wake separators appear in the wrong filtered view.
         return messages.value.filter(m => seg.messageIds.has(m.messageId))
       })()
-  const rows = base.filter(m => !isLLMProgressMessage(m) && !isRetryInstructionMessage(m))
+  const rows = base.filter(m => {
+    if (isLLMProgressMessage(m) || isRetryInstructionMessage(m)) return false
+    // A tool-call-only assistant row is the call itself, already rendered as
+    // the tool card below; leaving it would produce an empty Akiba bubble.
+    if (m.role === 'assistant' && (m.content ?? '').trim() && !displayContent(m).trim()) return false
+    return true
+  })
   if (!streamingText.value) return rows
   // The pending answer is the next row, not a separate box: the stored row lands in this
   // exact slot, so the text does not move when it arrives.
@@ -5133,6 +5276,15 @@ watch(
 .token-value.total { background: color-mix(in srgb, var(--akiba-chat-surface-alt) 55%, transparent); color: var(--akiba-danger-text); }
 .token-value.context { background: color-mix(in srgb, var(--akiba-success) 18%, transparent); color: var(--akiba-success-text); }
 .token-value.context-dim { background: color-mix(in srgb, var(--akiba-warning) 18%, transparent); color: var(--akiba-warning-text); }
+.token-value.cache-hit {
+  color: var(--cache-hit-color, var(--akiba-chat-text-faint));
+  background: color-mix(in srgb, var(--cache-hit-color, var(--akiba-chat-surface-alt)) 16%, transparent);
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+.token-value.cache-hit-unknown {
+  color: var(--akiba-chat-text-faint);
+  background: color-mix(in srgb, var(--akiba-chat-surface-alt) 55%, transparent);
+}
 .token-model {
   margin-left: auto; font-size: 10px; color: var(--akiba-chat-text-faint);
   max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -5680,6 +5832,13 @@ watch(
   color: var(--vscode-button-background);
   text-decoration: underline;
   cursor: pointer;
+}
+
+.composer-command-hint {
+  margin: 0;
+  padding: 6px 16px 0;
+  font-size: 12px;
+  color: var(--akiba-chat-text-faint);
 }
 
 .composer {
