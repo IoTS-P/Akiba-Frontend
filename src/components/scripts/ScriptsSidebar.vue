@@ -1,11 +1,20 @@
 <template>
-  <div class="scripts-sidebar">
+  <div
+    class="scripts-sidebar"
+    :class="{ dropping: dragging }"
+    @dragover.prevent="onDragOver"
+    @dragleave="onDragLeave"
+    @drop.prevent="onDropFiles"
+  >
     <div class="search-row">
       <input v-model="query" type="search" placeholder="Search scripts…" aria-label="Search scripts" />
     </div>
 
     <div class="list">
-      <div v-if="!scripts.length" class="hint">No scripts yet.</div>
+      <div v-if="dragging" class="hint drop-hint">Drop .kts scripts to import</div>
+      <div v-else-if="!scripts.length" class="hint">
+        No scripts yet. Drop .kts files here or use the workspace script action.
+      </div>
 
       <div
         v-for="s in visible"
@@ -39,8 +48,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { scriptApi } from '@/services/api'
+import { importScripts } from '@/services/scriptImport'
+import { useFileDrop } from '@/composables/useFileDrop'
+import { scriptsVersion } from '@/stores/scriptLibrary'
 import type { Script } from '@/types'
 
 const emit = defineEmits<{ open: [id: number, name: string] }>()
@@ -123,6 +135,14 @@ async function remove() {
   }
 }
 
+const { dragging, onDragOver, onDragLeave, onDrop: onDropFiles } = useFileDrop(async (picked) => {
+  error.value = ''
+  const message = await importScripts(picked)
+  if (message) error.value = message
+})
+
+watch(scriptsVersion, () => void load())
+
 onMounted(() => {
   void load()
   window.addEventListener('click', closeMenu)
@@ -136,6 +156,19 @@ onUnmounted(() => window.removeEventListener('click', closeMenu))
   flex-direction: column;
   flex: 1;
   min-height: 0;
+}
+
+.scripts-sidebar.dropping {
+  outline: 1px dashed var(--vscode-focusBorder, #7fb0ff);
+  outline-offset: -4px;
+}
+
+.drop-hint {
+  margin: 8px;
+  padding: 12px;
+  border: 1px dashed var(--vscode-focusBorder, #7fb0ff);
+  border-radius: 6px;
+  color: var(--vscode-descriptionForeground, #9aa3b8);
 }
 
 .search-row {
